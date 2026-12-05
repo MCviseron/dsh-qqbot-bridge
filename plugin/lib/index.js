@@ -114,6 +114,45 @@ export function apply(ctx, rawConfig) {
   const approvals = new Map()
   /** Sessions this process already applied the model selection to. */
   const selected = new Set()
+  // 每个 Session 只塞一次人设：新会话、以及 /新会话|/分组 这类由 rebind 建出来的会话
+  // 都算「没收到过」，否则 rebind 建完再发消息时 freshSession 已是 false，人设永远不生效。
+  const personaSent = new Set()
+
+  // 拉起机器人 supervisor。Windows 上必须完全没有控制台窗口：
+  // python.exe 是控制台程序，detached 时 CREATE_NO_WINDOW 会被忽略，用户就会看到黑窗、
+  // 关掉窗等于把机器人杀了。所以优先用 pythonw.exe（GUI 子系统，没有控制台可弹）；
+  // pythonw 下 sys.stdout 是 None 会让 print 抛错，因此用 pipe 接管输出写进这里。
+  const spawnSupervisor = async (pythonPath, botDir) => {
+    const { spawn } = await import('node:child_process')
+    const fs = await import('node:fs')
+    const { join } = await import('node:path')
+    let exe = pythonPath
+    if (/python\.exe$/i.test(pythonPath)) {
+      const pyw = pythonPath.replace(/python\.exe$/i, 'pythonw.exe')
+      if (fs.existsSync(pyw)) exe = pyw
+    }
+    // 子进程的 stdout/stderr 指到一个日志文件句柄：句柄有效（pythonw 下 print 不会因
+    // sys.stdout 为 None 崩），父进程退出不会留下断掉的管道，而且 pythonw 没有控制台可弹。
+    let fd = -1
+    try {
+      fs.mkdirSync(config.dataDir, { recursive: true })
+      fd = fs.openSync(join(config.dataDir, 'supervisor.log'), 'a')
+    } catch (error) {
+      fd = -1
+    }
+    const child = spawn(exe, ['-u', 'main.py', '--supervise'], {
+      cwd: botDir,
+      detached: true,
+      windowsHide: true,
+      stdio: fd >= 0 ? ['ignore', fd, fd] : 'ignore',
+    })
+    if (fd >= 0) {
+      try { fs.closeSync(fd) } catch (error) { /* child 已继承句柄 */ }
+    }
+    child.on('error', (error) => log(`bot supervisor spawn failed: ${error.message}`))
+    child.unref()
+    return child
+  }
   /** Last time the bot long-polled us; approvals go to QQ only while this is fresh. */
   let lastPullAt = 0
 
@@ -128,16 +167,7 @@ export function apply(ctx, rawConfig) {
     sourceDir: join(pluginRoot, 'bot'),
     log,
     launch: async (pythonPath, botDir) => {
-      const { spawn } = await import('node:child_process')
-      const child = spawn(pythonPath, ['-u', 'main.py', '--supervise'], {
-        cwd: botDir,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        creationflags: process.platform === 'win32' ? 0x08000000 : 0,
-      })
-      child.on('error', (error) => log(`bot supervisor spawn failed: ${error.message}`))
-      child.unref()
+      const child = await spawnSupervisor(pythonPath, botDir)
       log(`bot supervisor spawned after install (pid ${child.pid})`)
       return child.pid
     },
@@ -527,8 +557,10 @@ export function apply(ctx, rawConfig) {
         selected.add(sessionId)
       }
 
-      // 人设随请求带过来；只有刚建的新会话才塞进提示词，之后不再重复
-      const persona = freshSession && typeof body?.persona === 'string' ? body.persona : ''
+      // 人设随请求带过来；这个 Session 还没收到过就塞进提示词，之后不再重复
+      const wantsPersona = typeof body?.persona === 'string' && body.persona.trim() !== '' && !personaSent.has(sessionId)
+      if (wantsPersona) personaSent.add(sessionId)
+      const persona = wantsPersona ? body.persona : ''
       const content = [{ type: 'text', text: composePrompt({ text, convKey, senderName, isOwner: body?.isOwner === true, chime: body?.chime === true, quote, persona }) }]
       for (const image of images.slice(0, 4)) {
         const mediaType = typeof image?.mediaType === 'string' ? image.mediaType : ''
@@ -829,18 +861,7 @@ export function apply(ctx, rawConfig) {
         log(`bot autostart skipped: 解释器不存在 ${pythonPath}`)
         return
       }
-      const { spawn } = await import('node:child_process')
-      const child = spawn(pythonPath, ['-u', 'main.py', '--supervise'], {
-        cwd: botDir,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        // detached 会在 Windows 上给子进程一个新控制台，windowsHide 压不住它：
-        // 用户会看到一个黑窗口，关掉它就等于把机器人杀了。CREATE_NO_WINDOW 才真正无窗。
-        creationflags: process.platform === 'win32' ? 0x08000000 : 0,
-      })
-      child.on('error', (error) => log(`bot autostart failed: ${error.message}`))
-      child.unref()
+      const child = await spawnSupervisor(pythonPath, botDir)
       log(`bot supervisor spawned (pid ${child.pid})`)
     } catch (error) {
       log(`bot autostart failed: ${error instanceof Error ? error.message : String(error)}`)

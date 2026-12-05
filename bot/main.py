@@ -31,6 +31,24 @@ from viseron_qqbotpy import configure_logging, load_env, get_logger, load_panels
 
 from bridge import BridgeClient, BridgeError, download_image
 
+
+def _ensure_std_streams() -> None:
+    """pythonw 启动时没有控制台，sys.stdout/stderr 是 None，print 会直接抛错。"""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        log_dir = Path(__file__).resolve().parent / "state"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stream = open(log_dir / "stdout.log", "a", encoding="utf-8", buffering=1)
+    except OSError:
+        stream = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+
+
+_ensure_std_streams()
 ROOT = Path(__file__).resolve().parent
 # 机器人本身是无窗运行的；它再拉 tasklist / taskkill 时如果没带这个标志，Windows 会
 # 给它分配一个新控制台（Win11 上就是弹出的 Windows Terminal 窗口），所以统一带上。

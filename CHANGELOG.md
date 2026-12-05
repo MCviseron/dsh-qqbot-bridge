@@ -15,6 +15,14 @@
 
 - （暂无）
 
+## [0.3.12] - 2026-12-05
+
+### 修复
+
+- **Windows 上机器人本体仍弹控制台窗口（关窗即断）**：`child_process.spawn` 的 `creationflags` 选项并不存在（0.3.10/0.3.11 那两处等于没生效），而 `detached: true` 时 libuv 会忽略 `CREATE_NO_WINDOW`。现在改为用 **`pythonw.exe`**（GUI 子系统，物理上没有控制台可弹）拉起 supervisor，并把它的 stdout/stderr 指向 `<数据目录>/supervisor.log` 的文件句柄——句柄有效，`print` 不会因 `sys.stdout` 为 `None` 崩，父进程退出也不会留下断掉的管道。
+- **人设不生效**：插件只在「本条消息新建了会话」时注入人设，而 `/新会话`、`/分组` 是通过 `rebind` 先建会话、下一条消息复用，`freshSession` 已是 false → 人设永远不发。现在改为按 Session 记录「是否已注入人设」，凡是该 Session 的第一条消息都会带上，无论会话是谁建的。
+- `bot/main.py` 增加 `_ensure_std_streams()`：用 `pythonw` 或重定向启动时 `sys.stdout/stderr` 为 None 时指向 `state/stdout.log`，避免 `print` 抛错。
+
 ## [0.3.11] - 2026-12-05
 
 ### 修复
