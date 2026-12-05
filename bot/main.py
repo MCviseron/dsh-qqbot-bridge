@@ -324,7 +324,7 @@ COMMAND_SPECS: Tuple[Tuple[str, Tuple[str, ...], str, bool], ...] = (
     ("新会话", ("/新会话", "/reset", "/重置", "/清空", "新会话", "reset", "重置", "清空上下文"), "清空上下文重开", True),
     ("花费", ("/花费", "/用量", "/token", "/usage", "/cost", "花费", "用量"), "本会话 token 用量", True),
     ("花费 全部", ("/花费 全部",), "最近所有会话用量", True),
-    ("切会话", ("/切会话", "/切换", "/switch", "切会话"), "切到指定 DSH 会话（/切会话 <session-id>）", True),
+    ("切会话", ("/切会话", "/切换", "/switch", "切会话"), "切到指定会话（带 session id）", True),
     ("切回", ("/切回", "/返回", "/back", "切回"), "回到原来的会话", True),
     ("截图", ("/截图", "/screenshot", "/shot", "截图"), "截本机窗口发给你", True),
     ("窗口", ("/窗口", "/windows", "窗口"), "列出可截图窗口", True),
@@ -353,6 +353,18 @@ PANEL_LIMIT_GROUP = 20
 PANEL_MAX_ITEMS = PANEL_LIMIT_C2C + PANEL_LIMIT_GROUP
 
 
+# 官方限制（/v2/panels，2026-12 文档）：items 最多 20 个；name 最多 14 字符；
+# desc 最多 30 字符；remark 最多 255 字符。超了平台直接拒绝整次同步（面板就停在旧版本）。
+PANEL_NAME_MAX = 14
+PANEL_DESC_MAX = 30
+PANEL_REMARK_MAX = 255
+
+
+def _clip(text: str, limit: int) -> str:
+    """按字符数截断（平台按字符算，不是按字节）。"""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def build_panels_doc(page_size: int = PANEL_LIMIT_C2C) -> Dict[str, Any]:
     """QQ 指令面板：**全部命令都挂上去**，单面板上限 20 条。
 
@@ -361,11 +373,12 @@ def build_panels_doc(page_size: int = PANEL_LIMIT_C2C) -> Dict[str, Any]:
     """
     def entries() -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
-        for name, _aliases, desc, owner_only in COMMAND_SPECS:
+        for _name, aliases, desc, owner_only in COMMAND_SPECS:
             out.append({
                 "type": "command",
-                "name": name,
-                "desc": desc,
+                # name 是点击后填进输入框的内容，所以用首个别名（带斜杠）
+                "name": _clip(aliases[0], PANEL_NAME_MAX),
+                "desc": _clip(desc, PANEL_DESC_MAX),
                 "only_admin": bool(owner_only),
             })
         return out
