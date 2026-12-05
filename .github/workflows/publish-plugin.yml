@@ -49,9 +49,14 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - name: publish under the scoped name
-        # 只改发布用的包名；bundle patch 与 client 注册 id 始终保持裸名 dsh-qq-bridge，
-        # 与 profile 里的条目名一致（npm 用户用别名安装来提供这个名字）。
-        run: npm pkg set name=@mcviseron/dsh-qq-bridge
+        # 仓库里条目名是裸名 dsh-qq-bridge（本机 link 安装用）；npm 上装的是 scoped 名，
+        # 所以发布前把 patch 条目名与 client 注册 id 一起改成 scoped —— 名字必须等于
+        # 用户 profile 的 node_modules 里能解析到的那个，否则该条目根本 import 不到。
+        run: |
+          npm pkg set name=@mcviseron/dsh-qq-bridge
+          node scripts/scope-publish.mjs
+          grep -q "name: '@mcviseron/dsh-qq-bridge'" cordis.patch.yml
+          grep -q 'id: "@mcviseron/dsh-qq-bridge"' lib/client.js
       - name: pack check
         run: npm pack --dry-run
       - name: upgrade npm (OIDC trusted publishing needs npm >= 11.5)

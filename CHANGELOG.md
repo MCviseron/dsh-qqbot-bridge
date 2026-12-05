@@ -15,6 +15,12 @@
 
 - （暂无）
 
+## [0.3.9] - 2026-12-05
+
+### 修复
+
+- **npm 安装的机器上插件启不来（`Cannot find package 'dsh-qq-bridge'`）**：仓库里的条目名是裸名（本机 link 安装用），而 npm 装出来的是 scoped 包名，两者对不上 → DSH 报 `1 entry did not activate qq-bridge` / `ERR_MODULE_NOT_FOUND`，侧栏也没有面板。现在**发布时自动把条目名与 client 注册 id 一起改成 scoped 名**（`scripts/scope-publish.mjs`，CI 里跑，并带 grep 断言），仓库内仍保持裸名给本机 link 用。README 同步说明：npm 安装走官方名即可，无需别名。
+
 ## [0.3.8] - 2026-12-05
 
 ### 修复

@@ -6,7 +6,8 @@
 node_modules 里必须有同名包可解析。** 名字解析不到时 DSH 不会报错，而是让
 `id: qq-bridge` 的配置静默落空（插件用默认配置跑：statePath / cwd / token 全丢）。
 
-npm 上的包名是 scoped 的 `@mcviseron/dsh-qq-bridge`，所以用**别名**安装把裸名造出来：
+npm 上的包名是 scoped 的 `@mcviseron/dsh-qq-bridge`。**发布包里 CI 会自动把条目名与
+client 注册 id 改成 scoped 名**，所以 npm 安装无需任何别名手段：
 
 ```bash
 npm i dsh-qq-bridge@npm:@mcviseron/dsh-qq-bridge@<版本>
