@@ -29,12 +29,13 @@ def test_limits():
     print("ok   panel limits", len(bot_main.COMMAND_SPECS), "commands in one panel per scope")
 
 
-def test_owner_flagged():
+def test_no_admin_items():
     doc = bot_main.build_panels_doc()
-    items = {item["name"]: item for item in doc["c2c"][0]["items"]}
-    assert items["/状态"]["only_admin"] is True, "主人专属命令必须带 only_admin"
-    assert items["/帮助"]["only_admin"] is False, "公开命令不该标 only_admin"
-    print("ok   only_admin flags")
+    for scope in ("c2c", "group"):
+        for panel in doc[scope]:
+            for item in panel["items"]:
+                assert item["only_admin"] is False, (scope, item["name"], "不该是管理员项")
+    print("ok   no admin-only items (群成员的机器人也要看见全套)")
 
 
 def test_names_are_commands():
@@ -45,6 +46,6 @@ def test_names_are_commands():
 
 
 test_limits()
-test_owner_flagged()
+test_no_admin_items()
 test_names_are_commands()
 print("ALL PASS")

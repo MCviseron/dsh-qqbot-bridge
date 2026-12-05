@@ -368,8 +368,9 @@ def _clip(text: str, limit: int) -> str:
 def build_panels_doc(page_size: int = PANEL_LIMIT_C2C) -> Dict[str, Any]:
     """QQ 指令面板：**全部命令都挂上去**，单面板上限 20 条。
 
-    17 条命令一个面板放得下（不再分页）；主人专属命令带 only_admin，
-    非主人看不到也点不动，命令本身仍由 owner gate 兜底。
+    17 条命令一个面板放得下（不再分页）。**条目一律 only_admin=False**：
+    群里也有别人在用同一套插件，不能被"管理员项"挡住看不到；
+    权限由执行处的 owner gate 兜底（非主人发主人命令会回「该指令只能由主人使用」）。
     """
     def entries() -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -379,7 +380,8 @@ def build_panels_doc(page_size: int = PANEL_LIMIT_C2C) -> Dict[str, Any]:
                 # name 是点击后填进输入框的内容，所以用首个别名（带斜杠）
                 "name": _clip(aliases[0], PANEL_NAME_MAX),
                 "desc": _clip(desc, PANEL_DESC_MAX),
-                "only_admin": bool(owner_only),
+                # 不做管理员项：群成员的机器人也要看见全套命令，权限由 owner gate 兜底
+                "only_admin": False,
             })
         return out
 
