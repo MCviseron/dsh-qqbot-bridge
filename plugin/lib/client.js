@@ -301,11 +301,56 @@ window.__ModuleLoader__.load({
       }, [call, paused])
 
       if (state !== null && state.offline) {
+        // 面板还没起来（新机器上根本没装机器人）时也必须能一键安装，否则鸡生蛋死循环
+        const setField = function (key, next) { const copy = Object.assign({}, draft); copy[key] = next; setDraft(copy) }
+        const secretNow = String(draft.appsecret === undefined ? "" : draft.appsecret)
+        const runInstall = async function () {
+          setInstallNote("")
+          try {
+            const started = await installCall({
+              action: "start",
+              appid: draft.appid === undefined ? "" : draft.appid,
+              appsecret: secretNow.indexOf("****") >= 0 ? "" : secretNow,
+            })
+            if (started.ok !== true) { setInstallNote("启动安装失败：" + (started.error || "未知错误")); return }
+            setInstall(started.state || null)
+          } catch (error) {
+            setInstallNote("连不上宿主插件（39061），确认插件已加载")
+          }
+        }
         return h("div", { style: T.page },
           h("div", { style: T.inner },
-          h("div", { style: T.title }, "机器人的设置服务没有运行"),
-          h("div", { style: T.hint }, "用 bot\\run-bot.bat 启动一次（或 python -u main.py --supervise），再点重试。"),
-          h("div", { style: T.actions }, h("button", { style: T.btn, onClick: load }, "重试"))))
+          h("div", { style: T.title }, "机器人还没装，或者面板没起来"),
+          h("div", { style: T.hint }, "新机器直接点下面的「下载 / 配置机器人」一次装好（找 Python → 建 venv → 装依赖 → 放机器人代码 → 拉起守护进程）；已经装过只是没起来，点重试。"),
+          h(Row, { title: "APPID（开放平台的机器人 AppID）" },
+            h("input", {
+              style: Object.assign({}, T.input, T.inputWide),
+              value: draft.appid === undefined ? "" : draft.appid,
+              onChange: function (event) { setField("appid", event.target.value) },
+            })),
+          h(Row, { title: "APPSECRET" },
+            h("input", {
+              type: "password",
+              placeholder: "安装时会写进 bot/.env",
+              style: Object.assign({}, T.input, T.inputWide),
+              value: secretNow,
+              onChange: function (event) { setField("appsecret", event.target.value) },
+            })),
+          h("div", { style: T.actions },
+            h("button", {
+              style: Object.assign({}, T.btn, T.btnPrimary),
+              disabled: busy || (install !== null && install.running === true),
+              onClick: function () { void runInstall() },
+            }, install && install.running ? "正在配置…" : "下载 / 配置机器人"),
+            h("button", { style: T.btn, onClick: load }, "重试")),
+          install && install.running && Array.isArray(install.steps)
+            ? h("div", { style: T.hint }, "第 " + (install.step + 1) + "/" + install.steps.length + " 步：" + install.steps[install.step])
+            : null,
+          install && install.error ? h("div", { style: T.hint }, "失败：" + install.error) : null,
+          installNote ? h("div", { style: T.hint }, installNote) : null,
+          install && Array.isArray(install.lines) && install.lines.length
+            ? h("pre", { style: T.log }, install.lines.slice(-60).join("\n"))
+            : null))
       }
       if (state === null) return h("div", { style: T.page }, h("div", { style: T.inner }, h("div", { style: T.hint }, "读取中…")))
 
