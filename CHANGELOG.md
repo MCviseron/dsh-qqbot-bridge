@@ -15,6 +15,19 @@
 
 - （暂无）
 
+## [0.4.0] - 2026-12-06
+
+### 新增
+
+- **表情包语义选图（借鉴 astrbot_plugin_nekowhale_stickers）**：新增 `bot/stickers.py` 与 `bot/assets/stickers/stickers.json`。每张表情带 `emotion / tags / use / meme`；选图流程照参照插件：先用口语别名给情绪打分（最长命中优先、用户那句权重 1.3 高于机器人回复的 1.0），在该情绪内按标签贴合度排序（名称 6 分、标签 2 分、单字标签 1 分、画面描述 3 分、用法 2 分），取 top6 短名单后排除最近用过的再随机挑一张。全程本地打分，零 token、不联网。
+- **发送礼仪**：正文先发完，再单独补一条表情；这一轮已经发过图/文件就不补；支持最小间隔（`sticker_min_gap`）、概率（`sticker_probability`）、防重复窗口（`sticker_recent`）、会话黑名单（`sticker_blacklist`），开关是 `sticker_auto`。
+- **表情随包发布**：素材与清单放进 `bot/assets/stickers/`（npm 包只带 `bot/`），机器人启动时优先用随包目录，开发仓库里回落到 `assets/stickers`。
+- **提示词瘦身**：不再把几十个文件名塞进提示词（原来是 60 个名的长列表），只说明「表情会按语境自动补一张，确需指定写 `[[sticker: 名字]]`」。
+
+### 测试
+
+- 新增 `bot/test_stickers.py`：情绪命中、防重复、单条目情绪回落、无情绪兜底、空池、清单加载。
+
 ## [0.3.15] - 2026-12-06
 
 ### 修复

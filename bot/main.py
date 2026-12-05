@@ -29,6 +29,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from viseron_qqbotpy import C2CMessage, Client, GroupMessage, Intents, Interaction
 from viseron_qqbotpy import configure_logging, load_env, get_logger, load_panels
 
+import stickers as sticker_index
+
 from bridge import BridgeClient, BridgeError, download_image
 
 
@@ -93,7 +95,11 @@ OWNER_ONLY_COMMANDS = (
 
 CAPTURE_SCRIPT = ROOT.parent / "tools" / "window-capture.ps1"
 SHOT_DIR = ROOT.parent / "shots"
-STICKER_DIR = ROOT.parent / "assets" / "stickers"
+# 表情包目录：随包版本在 bot/assets/stickers（npm 包里只带 bot/），
+# 开发仓库里也有 assets/stickers，两个位置都认。
+STICKER_DIR = ROOT / "assets" / "stickers"
+if not STICKER_DIR.exists():
+    STICKER_DIR = ROOT.parent / "assets" / "stickers"
 # 模型想发表情包时写 [[sticker: 名字]]，机器人从 assets/stickers 里取图发出去
 STICKER_MARK = re.compile(r"\[\[sticker\s*[:：]\s*([^\]]+?)\]\]", re.IGNORECASE)
 NO_REPLY_MARK = "[NO_REPLY]"
@@ -1766,8 +1772,23 @@ class DSHBot(Client):
             return str(resolved)
         return None
 
+    def sticker_items(self) -> List[Dict[str, Any]]:
+        """表情清单（懒加载一次）。"""
+        cached = getattr(self, "_sticker_items", None)
+        if cached is None:
+            try:
+                cached = sticker_index.load_index(STICKER_DIR)
+            except Exception as error:  # noqa: BLE001 - 表情只是装饰
+                log.warning("sticker index unavailable: %s", error)
+                cached = []
+            self._sticker_items = cached
+        return cached
+
     def sticker_names(self) -> List[str]:
-        """Available sticker file stems, for the prompt hint and lookup."""
+        """清单里的名字（也兼容目录里多出来的文件）。"""
+        names = [item["name"] for item in self.sticker_items()]
+        if names:
+            return sorted(set(names))
         try:
             return sorted(
                 path.stem
@@ -1790,6 +1811,66 @@ class DSHBot(Client):
                     if candidate.exists():
                         return str(candidate)
         return None
+
+    def _sticker_state(self) -> Dict[str, Any]:
+        state = getattr(self, "_sticker_runtime", None)
+        if state is None:
+            state = {"since": {}, "recent": {}}
+            self._sticker_runtime = state
+        return state
+
+    async def _maybe_decorate(self, conv_key: str) -> None:
+        """正文发完之后补一张表情（这一轮已经发过图就不补）。
+
+        礼仪照参照插件：最小间隔、概率、最近用过的不重复、黑名单会话不配。
+        """
+        if not self.rt_bool("sticker_auto", True):
+            return
+        blacklist = self.rt_str("sticker_blacklist", "")
+        if blacklist:
+            blocked = [part.strip() for part in blacklist.replace("，", ",").split(",") if part.strip()]
+            if any(conv_key == item or conv_key.endswith(item) for item in blocked):
+                return
+        state = self._sticker_state()
+        gap = max(1, self.rt_int("sticker_min_gap", 1))
+        spoken = state["since"].get(conv_key, 0) + 1
+        if spoken < gap:
+            state["since"][conv_key] = spoken
+            return
+        chance = self.rt_float("sticker_probability", 1.0)
+        if chance < 1.0 and random.random() > chance:
+            state["since"][conv_key] = spoken
+            return
+        reply_text = (getattr(self, "_reply_texts", {}) or {}).get(conv_key, "")
+        user_text = (getattr(self, "_user_texts", {}) or {}).get(conv_key, "")
+        window = max(1, self.rt_int("sticker_recent", 5))
+        recent = state["recent"].get(conv_key, [])[-window:]
+        item = sticker_index.pick(self.sticker_items(), reply_text, user_text, recent=recent)
+        if item is None:
+            state["since"][conv_key] = spoken
+            return
+        path = STICKER_DIR / (item.get("file") or f"{item['name']}.png")
+        if not path.exists():
+            for suffix in (".png", ".gif", ".jpg", ".jpeg", ".webp"):
+                candidate = STICKER_DIR / f"{item['name']}{suffix}"
+                if candidate.exists():
+                    path = candidate
+                    break
+        if not path.exists():
+            state["since"][conv_key] = spoken
+            return
+        target = self.targets.get(conv_key) or self._target_from_key(conv_key)
+        if target is None:
+            state["since"][conv_key] = spoken
+            return
+        state["since"][conv_key] = 0
+        state["recent"][conv_key] = (state["recent"].get(conv_key, []) + [item["name"]])[-window:]
+        try:
+            await self._send_file(target, str(path))
+            self._bump("sticker_sent")
+            log.info("sticker %s -> %s (emotion=%s)", item["name"], conv_key, item.get("emotion") or "-")
+        except Exception as error:  # noqa: BLE001 - 表情失败不能影响聊天
+            log.warning("sticker send failed: %s", error)
 
     def _persist_streams(self) -> None:
         """Remember open streams across restarts so a new process can close them."""
@@ -2180,14 +2261,11 @@ class DSHBot(Client):
         recent = self.recent_images.pop(conv_key, None)
         if recent is not None and time.time() - recent[1] < self.rt_float("image_cache_s", 120) and not images:
             images = recent[0]
+        # 表情由机器人按语义自动配（0.4.0 起），模型不用再记住几十个文件名；
+        # 只想指定某一张时才写 [[sticker: 名字]]。
         stickers = self.sticker_names()
         if stickers and text.strip():
-            # 全量列出：截断会让模型"看不见"新加的表情包，只能反复发它知道的那几个
-            shown = stickers[:60]
-            hint = ",".join(shown)
-            if len(stickers) > len(shown):
-                hint += f"…（共 {len(stickers)} 个）"
-            text = text + "\n（想发个表情包时，单独一行写 [[sticker: 名字]]，可选：" + hint + "）"
+            text = text + "\n（表情会由机器人按语境自己补一张；确实要指定就单独一行写 [[sticker: 名字]]）"
         if chat and text.strip():
             # 长度与"别复述过程"由插件侧的群聊指令负责，这里只补一条不重复的话
             text = "【闲聊模式】不要调用工具。" + chr(10) + text
@@ -2197,6 +2275,9 @@ class DSHBot(Client):
             slot = "persona_group" if conv_key.startswith("group:") else "persona_c2c"
             persona = self.rt_str(slot, "").strip()
         self._chat_turns[conv_key] = bool(chat)
+        if not hasattr(self, "_user_texts"):
+            self._user_texts = {}
+        self._user_texts[conv_key] = text
         try:
             await self.bridge.inbound(
                 conv_key=conv_key,
@@ -2793,8 +2874,13 @@ class DSHBot(Client):
                     len(tools),
                     reason or "-",
                 )
+            if not hasattr(self, "_reply_texts"):
+                self._reply_texts = {}
+            self._reply_texts[conv_key] = text
             await self.send_text(conv_key, text)
             self._bot_spoke_at[conv_key] = time.time()
+            if not had_media:
+                await self._maybe_decorate(conv_key)
             await self._drain_queued(conv_key)
 
         if kind == "stream":
