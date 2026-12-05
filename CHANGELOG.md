@@ -15,6 +15,15 @@
 
 - （暂无）
 
+## [0.3.14] - 2026-12-06
+
+### 修复
+
+- **群聊怎么都不回（根因）**：`bot/main.py` 的群消息入口用 `self.config.group_full_mode`，它来自 `.env` 的 `GROUP_FULL_MODE`（默认 `false`），而设置面板的「群消息全量模式 / 群响应」写的是 `config.json → RuntimeConfig`；`run_bot()` 只回填了 appid/appsecret/bridge_url/bridge_token，于是面板开关**完全不生效**，普通群消息在入口处被静默 return（不打日志、不计入统计、不进桥接）。现在把 `group_full_mode` 与 `group_enabled` 也一并回填。
+- **`auto_group_root` 写死盘符导致会话目录建不出来**：默认值从 `D:\dsh-qqbot-temp` 改为空，插件回落顺序改为「配置的根 → `<数据目录>/auto-group` → cwd」，并在换根时记一行日志。
+- **升级后跑的仍是旧机器人代码**：`<数据目录>/bot` 是安装时的副本，只有点一次「安装」才会重抄。现在安装器写 `.bridge-version` 标记，插件每次自动拉起前比对版本，不一致就静默重抄（跳过 state/.env/凭据），日志记 `bot code refreshed: A → B`。
+- 面板 `/health` 探测超时 1.5s → 4s，减少误判导致的重复拉起。
+
 ## [0.3.13] - 2026-12-05
 
 ### 修复

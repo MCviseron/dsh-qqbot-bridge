@@ -85,6 +85,7 @@ export class Installer {
   #dataDir
   /** 随包机器人源码目录（可先留空，安装前再解析）。 */
   sourceDir
+  #version = ''
   #log
   #run
   #launch
@@ -96,8 +97,9 @@ export class Installer {
    * @param {{dataDir: string, sourceDir: string, log?: (line: string) => void,
    *          run?: typeof runCommand, launch?: (pythonPath: string, botDir: string) => Promise<number|undefined>}} options
    */
-  constructor({ dataDir, sourceDir, log = () => {}, run = runCommand, launch }) {
+  constructor({ dataDir, sourceDir, version = '', log = () => {}, run = runCommand, launch }) {
     this.#dataDir = dataDir
+    this.#version = typeof version === 'string' ? version : ''
     this.sourceDir = sourceDir
     this.#log = log
     this.#run = run
@@ -250,7 +252,33 @@ export class Installer {
         return true
       },
     })
-    this.#say(`已复制 ${copied} 项到 ${this.botDir}`)
+    if (typeof this.#version === 'string' && this.#version !== '') {
+      await writeFile(join(this.botDir, '.bridge-version'), this.#version + '\n', 'utf8')
+    }
+    this.#say(`已复制 ${copied} 项到 ${this.botDir}（版本 ${this.#version || '未知'}）`)
+  }
+
+  /**
+   * 插件升级后，运行副本（<dataDir>/bot）是旧的：只有点一次"安装"才会重抄。
+   * 这里在启动机器人前比对随包版本标记，不一致就静默重抄一遍（跳过 state/.env 等）。
+   */
+  async ensureFresh() {
+    if (typeof this.#version !== 'string' || this.#version === '') return { updated: false, reason: 'no version' }
+    const installed = await readInstall(this.#dataDir)
+    if (installed === undefined) return { updated: false, reason: 'not installed' }
+    let marker = ''
+    try {
+      marker = (await readFile(join(this.botDir, '.bridge-version'), 'utf8')).trim()
+    } catch (error) {
+      marker = ''
+    }
+    if (marker === this.#version) return { updated: false, version: this.#version }
+    try {
+      await this.#copySources()
+      return { updated: true, version: this.#version, previous: marker || 'unknown' }
+    } catch (error) {
+      return { updated: false, error: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   /** 写 bot/config.json 与 bot/.env：面板可改的进 json，启动时读的进 .env。 */

@@ -65,7 +65,8 @@ DEFAULTS: Dict[str, Any] = {
     "stream_retry_s": 120,
     # 自动分组：每个 QQ 会话一个独立工作区
     "auto_group": True,
-    "auto_group_root": "D:\\dsh-qqbot-temp",
+    # 留空：插件会用 <插件数据目录>/auto-group。写死某个盘符在别的机器上会 mkdir 失败
+    "auto_group_root": "",
     # 消息池（引用解析 + /撤回 + 插话判断的上下文窗口）
     "pool_ttl_s": 1800,
     "pool_max": 100,

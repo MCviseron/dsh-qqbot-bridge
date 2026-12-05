@@ -4187,6 +4187,13 @@ def run_bot() -> int:
         overrides["bridge_url"] = str(runtime.get("bridge_url"))
     if runtime.get("bridge_token"):
         overrides["bridge_token"] = str(runtime.get("bridge_token"))
+    # dataclass 的这些开关来自 .env，而设置面板把它们写进 config.json（RuntimeConfig）。
+    # 不回填的话面板开关等于无效：group_full_mode 默认 False，普通群消息会在入口处被
+    # 静默丢弃（连日志都不打），表现就是"群里怎么都不回"。
+    if isinstance(runtime.get("group_full_mode"), bool):
+        overrides["group_full_mode"] = bool(runtime.get("group_full_mode"))
+    if isinstance(runtime.get("group_enabled"), bool):
+        overrides["groups_enabled"] = bool(runtime.get("group_enabled"))
     if overrides:
         config = dataclass_replace(config, **overrides)
     bot = DSHBot(intents=Intents.default(), config=config)

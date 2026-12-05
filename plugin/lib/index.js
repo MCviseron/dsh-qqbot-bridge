@@ -190,8 +190,13 @@ export function apply(ctx, rawConfig) {
 
   // 一键装机器人环境：找 Python → 建 venv → 装依赖 → 复制随包代码 → 写配置 → 拉起
   const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  const pluginVersion = (() => {
+    try { return String(JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf8')).version || '') }
+    catch (error) { return '' }
+  })()
   const installer = new Installer({
     dataDir: config.dataDir,
+    version: pluginVersion,
     sourceDir: join(pluginRoot, 'bot'),
     log,
     launch: async (pythonPath, botDir) => {
@@ -228,14 +233,19 @@ export function apply(ctx, rawConfig) {
     if (!enabled) return config.cwd
     const root = String(overrides?.autoGroupRoot || config.autoGroupRoot || join(config.dataDir, 'auto-group'))
     const name = convKey.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'qq'
-    const dir = join(root, name)
-    try {
-      await mkdir(dir, { recursive: true })
-      return dir
-    } catch (error) {
-      log(`workspace mkdir failed (${dir}): ${error instanceof Error ? error.message : String(error)}`)
-      return config.cwd
+    // 配置的根建不出来（盘符不存在、无权限）就退到数据目录，再不行才回落 cwd：
+    // 一路退回 cwd 会让所有会话挤进仓库根，且 auto_group_root 写死盘符时必然踩到。
+    for (const candidate of [root, join(config.dataDir, 'auto-group')]) {
+      const dir = join(candidate, name)
+      try {
+        await mkdir(dir, { recursive: true })
+        if (candidate !== root) log(`workspace root unusable (${root}); using ${candidate}`)
+        return dir
+      } catch (error) {
+        log(`workspace mkdir failed (${dir}): ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
+    return config.cwd
   }
 
   // 会话搬家：优先调用 dsh-edit-file-workspace 的 /move 路由（保留上下文），
@@ -866,12 +876,17 @@ export function apply(ctx, rawConfig) {
   const ensureBot = async () => {
     if (config.autoStartBot !== true) return
     try {
-      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/health`, { signal: AbortSignal.timeout(1500) })
+      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/health`, { signal: AbortSignal.timeout(4000) })
       if (response.ok) return
     } catch {
       // panel unreachable -> the supervisor is gone, start it
     }
     try {
+      // 插件升级后运行副本还是旧的（只有点一次安装才会重抄）：这里比对版本标记，
+      // 不一致就静默重抄，保证修好的代码真的落在跑起来的那份 bot 上。
+      const fresh = await installer.ensureFresh()
+      if (fresh.updated === true) log(`bot code refreshed: ${fresh.previous} → ${fresh.version}`)
+      else if (typeof fresh.error === 'string') log(`bot code refresh failed: ${fresh.error}`)
       // 一键装过就按 install.json 里的 venv 解释器和安装目录启动
       const installed = await readInstall(config.dataDir)
       const pythonPath = typeof installed?.pythonPath === 'string' && installed.pythonPath !== '' ? installed.pythonPath : config.pythonPath
