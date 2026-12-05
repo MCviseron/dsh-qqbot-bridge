@@ -122,6 +122,42 @@ export function apply(ctx, rawConfig) {
   // python.exe 是控制台程序，detached 时 CREATE_NO_WINDOW 会被忽略，用户就会看到黑窗、
   // 关掉窗等于把机器人杀了。所以优先用 pythonw.exe（GUI 子系统，没有控制台可弹）；
   // pythonw 下 sys.stdout 是 None 会让 print 抛错，因此用 pipe 接管输出写进这里。
+  // 机器人进程是旧代码时，/api/config 里没有新加的键（面板就会显示"关闭 + 空白"）。
+  // 所以代码一更新就重启一次机器人，让新代码与新配置键生效。
+  const restartBot = async () => {
+    try {
+      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/api/manage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'restart' }),
+        signal: AbortSignal.timeout(6000),
+      })
+      if (response.ok) {
+        log('bot restarted to load the refreshed code')
+        return true
+      }
+    } catch (error) {
+      // 面板不可达：直接结束 supervisor，下一轮 ensureBot 会用新代码拉起来
+    }
+    for (const name of ['supervisor.pid', 'child.pid']) {
+      let pid = 0
+      try {
+        pid = Number.parseInt((await import('node:fs')).readFileSync(join(config.dataDir, 'bot', 'state', name), 'utf8').trim(), 10)
+      } catch (error) {
+        continue
+      }
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid)
+          log(`bot pid ${pid} stopped so the refreshed code can start`)
+        } catch (error) {
+          // 已经退出
+        }
+      }
+    }
+    return false
+  }
+
   // 机器人自己会写 <botDir>/state/{supervisor,child}.pid；这两个还活着就不要再拉一个，
   // 否则两个进程同时连同一个 AppID，一条消息会被回多遍（实测回过 6 条）。
   const botAlreadyRunning = async (botDir) => {
@@ -885,8 +921,12 @@ export function apply(ctx, rawConfig) {
       // 插件升级后运行副本还是旧的（只有点一次安装才会重抄）：这里比对版本标记，
       // 不一致就静默重抄，保证修好的代码真的落在跑起来的那份 bot 上。
       const fresh = await installer.ensureFresh()
-      if (fresh.updated === true) log(`bot code refreshed: ${fresh.previous} → ${fresh.version}`)
-      else if (typeof fresh.error === 'string') log(`bot code refresh failed: ${fresh.error}`)
+      if (fresh.updated === true) {
+        log(`bot code refreshed: ${fresh.previous} → ${fresh.version}`)
+        await restartBot()
+        return
+      }
+      if (typeof fresh.error === 'string') log(`bot code refresh failed: ${fresh.error}`)
       // 一键装过就按 install.json 里的 venv 解释器和安装目录启动
       const installed = await readInstall(config.dataDir)
       const pythonPath = typeof installed?.pythonPath === 'string' && installed.pythonPath !== '' ? installed.pythonPath : config.pythonPath

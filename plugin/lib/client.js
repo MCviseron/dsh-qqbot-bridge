@@ -364,7 +364,17 @@ window.__ModuleLoader__.load({
 
       const config = state.config || {}
       const bot = state.bot || {}
-      const value = function (key) { return key in draft ? draft[key] : config[key] }
+      // 新加的键在旧机器人进程里不存在（config 是运行中的进程吐出来的），
+      // 没有兜底就会显示成"开关关闭 + 输入框空白"，看起来像坏了。
+      const FALLBACK = {
+        sticker_auto: true, sticker_probability: 1, sticker_min_gap: 1, sticker_recent: 5, sticker_blacklist: "",
+        sticker_placeholder: undefined,
+      }
+      const value = function (key) {
+        if (key in draft) return draft[key]
+        if (config[key] !== undefined) return config[key]
+        return FALLBACK[key]
+      }
       const setValue = function (key, next) { const copy = Object.assign({}, draft); copy[key] = next; setDraft(copy) }
       const save = async function () {
         setBusy(true)
@@ -985,10 +995,6 @@ window.__ModuleLoader__.load({
                 onChange: function (event) { setValue(item[0], event.target.value) },
               }))
           }),
-          h("div", { style: Object.assign({}, T.stickyBar, T.stickyBottom, { marginBottom: 24 }) },
-            h("button", { style: Object.assign({}, T.btn, T.btnPrimary), disabled: busy, onClick: save }, "保存设置"),
-            h("button", { style: T.btn, disabled: busy, onClick: function () { setDraft({}); load() } }, "重新读取"),
-            h("span", { style: T.hint }, Object.keys(draft).length === 0 ? "（没有改动）" : "（有 " + Object.keys(draft).length + " 项未保存）")),
           h("div", { style: T.sectionTitle }, "表情包（正文发完再补一张；本地按情绪挑图）"),
           h(Row, { key: "sticker-auto", title: "自动配表情", hint: "这一轮已经发过图或文件就不补" },
             h(Switch, { checked: !!value("sticker_auto"), label: "自动配表情", disabled: busy, onChange: function (next) { setValue("sticker_auto", next) } })),
@@ -1010,6 +1016,10 @@ window.__ModuleLoader__.load({
               value: value("sticker_blacklist") === undefined ? "" : value("sticker_blacklist"),
               onChange: function (event) { setValue("sticker_blacklist", event.target.value) },
             })),
+          h("div", { style: Object.assign({}, T.stickyBar, T.stickyBottom, { marginBottom: 24 }) },
+            h("button", { style: Object.assign({}, T.btn, T.btnPrimary), disabled: busy, onClick: save }, "保存设置"),
+            h("button", { style: T.btn, disabled: busy, onClick: function () { setDraft({}); load() } }, "重新读取"),
+            h("span", { style: T.hint }, Object.keys(draft).length === 0 ? "（没有改动）" : "（有 " + Object.keys(draft).length + " 项未保存）")),
           h("div", { style: T.sectionTitle }, "运行日志（最近 200 行）"),
           h("div", { style: T.actions },
             h("button", { style: T.btn, onClick: function () { setPaused(!paused) } }, paused ? "继续刷新" : "暂停刷新"),
