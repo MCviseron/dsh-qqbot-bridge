@@ -32,6 +32,9 @@ from viseron_qqbotpy import configure_logging, load_env, get_logger, load_panels
 from bridge import BridgeClient, BridgeError, download_image
 
 ROOT = Path(__file__).resolve().parent
+# 机器人本身是无窗运行的；它再拉 tasklist / taskkill 时如果没带这个标志，Windows 会
+# 给它分配一个新控制台（Win11 上就是弹出的 Windows Terminal 窗口），所以统一带上。
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 SG_GROUP_BASE_URL = "https://api.sgroup.qq.com"
 STATE_FILE = ROOT / "state.json"
 CURSOR_FILE = ROOT / "state" / "cursor.txt"
@@ -4015,7 +4018,12 @@ def _alive(pid: int) -> bool:
     """Whether the process still exists (Windows: tasklist, else signal 0)."""
     try:
         if os.name == "nt":
-            result = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True)
+            result = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}"],
+                capture_output=True,
+                text=True,
+                creationflags=_NO_WINDOW,
+            )
             return str(pid) in (result.stdout or "")
         os.kill(pid, 0)
         return True
@@ -4029,7 +4037,12 @@ def _kill_tree(pid: int) -> None:
         return
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                creationflags=_NO_WINDOW,
+            )
         else:
             os.kill(pid, signal.SIGKILL)
     except OSError as error:
@@ -4188,7 +4201,7 @@ def supervise() -> int:
     state: Dict[str, Any] = {"child": None, "started_at": 0.0, "attempt": 0, "next_at": 0.0, "note": "starting", "log": []}
     lock = threading.Lock()
     log_path = STATE_DIR / "bot-output.log"
-    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+    no_window = _NO_WINDOW
 
     def pump(stream: Any) -> None:
         """Mirror the child's console output into a ring buffer and a file."""

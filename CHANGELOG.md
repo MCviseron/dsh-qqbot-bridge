@@ -15,6 +15,12 @@
 
 - （暂无）
 
+## [0.3.11] - 2026-12-05
+
+### 修复
+
+- **0.3.10 之后仍会弹窗**：这次是机器人自己拉的 `tasklist` / `taskkill`（`bot/main.py` 的 `_alive` / `_kill_tree`）没带 `CREATE_NO_WINDOW`。机器人本身无窗运行，它再开一个无标志的控制台进程时，Windows 会给它**新建一个控制台**（Win11 上就是弹出的 Windows Terminal 窗口，标题是机器人目录），关掉它等于把面板/守护链路打断。现在两处调用都带 `creationflags=_NO_WINDOW`，并把原 supervisor 里的局部变量统一到模块级常量。
+
 ## [0.3.10] - 2026-12-05
 
 ### 修复
