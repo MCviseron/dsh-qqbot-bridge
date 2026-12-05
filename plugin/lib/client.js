@@ -141,9 +141,10 @@ window.__ModuleLoader__.load({
       interject_hook_only: ["插话只要命中钩子才判断", "开启后只有被点名/带问号/提到别名/长时间冷场才花一次判断；关闭则每攒够几条就判一次"],
       judge_score_output: ["判断用打分制", "让模型先给 0~3 分的开口意愿，再按阈值决定发不发"],
       persona_enabled: ["启用人设", "只在新会话的第一条消息里发一次；会话已有历史就不再重复"],
+      sticker_auto: ["自动配表情", "正文发完后再补一张表情；这一轮已经发过图或文件就不补"],
     }
 
-    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","persona_enabled"]
+    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","persona_enabled","sticker_auto"]
       .map(function (key) { return [key, LABELS[key][0], LABELS[key][1]] })
 
     // 静默时段：开始/结束时间 + 最右侧开关，并实时显示"当前是否静默、下次切换"
@@ -179,6 +180,8 @@ window.__ModuleLoader__.load({
       ["judge_join_threshold","开口阈值（0~3，越大越安静）",0,3],
       ["judge_silent_streak","连续沉默几次后自动降一档",0,20],
       ["judge_force_per_hour","每小时最多几次降档补开口",0,5],
+      ["sticker_probability","配表情概率（0~1）",0,1,0.05], ["sticker_min_gap","隔几条回复配一张",1,20],
+      ["sticker_recent","防重复窗口（张）",1,20],
     ]
 
     // 凭据放最前面：装机器人、改 AppID 都在第一屏
@@ -190,7 +193,8 @@ window.__ModuleLoader__.load({
     const TEXTS = [
       ["group_allowlist","群白名单（openid，逗号分隔）"],
       ["c2c_allowlist","私聊白名单（同上）"], ["bot_aliases","群内别名（逗号分隔）"],
-      ["auto_group_root","自动分组根目录（如 D:\\dsh-qqbot-temp）"],
+      ["auto_group_root","自动分组根目录（留空=插件数据目录下的 auto-group）"],
+      ["sticker_blacklist","不配表情的会话（convKey 或末尾片段，逗号分隔）"],
     ]
 
     function QQBridgePage() {
@@ -953,7 +957,7 @@ window.__ModuleLoader__.load({
           NUMBERS.map(function (item) {
             return h(Row, { key: item[0], title: item[1] },
               h("input", {
-                type: "number", min: item[2], max: item[3], style: T.input,
+                type: "number", min: item[2], max: item[3], step: item[4] === undefined ? 1 : item[4], style: T.input,
                 value: value(item[0]) === undefined ? "" : value(item[0]),
                 onChange: function (event) { setValue(item[0], Number(event.target.value)) },
               }))
