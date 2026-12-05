@@ -3538,8 +3538,20 @@ class DSHBot(Client):
             chat=False,
         )
 
+    def _warm_group_profile(self, group_openid: str) -> None:
+        """群资料卡片读 state/groups.json；冷缓存时后台拉一次，别阻塞消息处理。"""
+        if not group_openid:
+            return
+        cache = getattr(self, "_group_cache", None)
+        if cache and group_openid in cache:
+            return
+        try:
+            asyncio.create_task(self._group_name(group_openid))
+        except Exception as error:  # noqa: BLE001 - 名字只是展示用
+            log.debug("group profile warm failed: %s", error)
     async def _handle_group_at(self, message: GroupMessage, *, chat: bool = False) -> None:
         self._remember_id(message.id)
+        self._warm_group_profile(message.group_openid or "")
         log.info(
             "group @ from %s: %r",
             short_id(((message.author.member_openid if message.author else "") or "")),
@@ -3715,6 +3727,7 @@ class DSHBot(Client):
                 return
             conv_key = f"group:{group_openid}"
             self._bump("group_msgs")
+            self._warm_group_profile(group_openid)
             member_openid = ""
             if message.author is not None:
                 member_openid = message.author.member_openid or message.author.user_openid or ""
