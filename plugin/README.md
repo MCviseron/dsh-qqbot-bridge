@@ -2,21 +2,24 @@
 
 ## 安装
 
-从 npm 装（**包名带 scope**，profile 里的 `name` 必须写同一个名字，否则
-`Cannot find package 'dsh-qq-bridge'`）：
+**规则只有一条：profile 里的 `name` 永远是裸名 `dsh-qq-bridge`，profile 的
+node_modules 里必须有同名包可解析。** 名字解析不到时 DSH 不会报错，而是让
+`id: qq-bridge` 的配置静默落空（插件用默认配置跑：statePath / cwd / token 全丢）。
+
+npm 上的包名是 scoped 的 `@mcviseron/dsh-qq-bridge`，所以用**别名**安装把裸名造出来：
 
 ```bash
-npm i @mcviseron/dsh-qq-bridge
+npm i dsh-qq-bridge@npm:@mcviseron/dsh-qq-bridge@<版本>
 ```
 
 ```yaml
 # profile 的 cordis.patch.yml
 - insert:
     - id: qq-bridge
-      name: '@mcviseron/dsh-qq-bridge'
+      name: 'dsh-qq-bridge'
 ```
 
-本地开发用 link 时保留裸名：
+本地开发直接 link：
 
 ```bash
 npm i dsh-qq-bridge@link:/path/to/plugin

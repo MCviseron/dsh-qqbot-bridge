@@ -15,6 +15,12 @@
 
 - （暂无）
 
+## [0.3.7] - 2026-12-05
+
+### 变更
+
+- **命名定案：profile 条目名恒为裸名 `dsh-qq-bridge`**。npm 包名仍是 scoped 的 `@mcviseron/dsh-qq-bridge`，从 npm 安装时用别名提供裸名：`npm i dsh-qq-bridge@npm:@mcviseron/dsh-qq-bridge@<版本>`。README 安装段同步改写，写清「名字解析不到时配置会静默落空」。
+
 ## [0.3.6] - 2026-11-27
 
 ### 修复
