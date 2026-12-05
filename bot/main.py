@@ -346,20 +346,18 @@ def command_panel_rows(per_row: int = 3) -> List[List[Tuple[str, str]]]:
     return rows
 
 
-# QQ 指令面板一屏放不下太多：平台会回「超出数量限制」。按 COMMAND_SPECS 的先后取前 N 个，
-# 剩下的照样能用（/帮助 里全在），只是不在面板上。
-# 平台对「一个机器人名下的面板条目总数」有上限（实测 5+5 通过、7+3 触发「超出数量限制」）
-PANEL_LIMIT_C2C = 5
-PANEL_LIMIT_GROUP = 5
+# 平台限制：**单个面板最多 20 条**。命令表目前 17 条，一个面板就能全挂，
+# 不需要分页；留 20 作为上限，将来命令变多时再按它切分。
+PANEL_LIMIT_C2C = 20
+PANEL_LIMIT_GROUP = 20
 PANEL_MAX_ITEMS = PANEL_LIMIT_C2C + PANEL_LIMIT_GROUP
 
 
 def build_panels_doc(page_size: int = PANEL_LIMIT_C2C) -> Dict[str, Any]:
-    """QQ 指令面板：**全部命令都挂上去**，按平台上限分页。
+    """QQ 指令面板：**全部命令都挂上去**，单面板上限 20 条。
 
-    单个面板最多 PANEL_LIMIT_C2C 条（实测 5 条通过、7 条触发「超出数量限制」），
-    所以 17 条命令拆成多页；主人专属命令带 only_admin，非主人看不到也点不动，
-    但命令本身仍由 owner gate 兜底（即使被调用也会回「该指令只能由主人使用」）。
+    17 条命令一个面板放得下（不再分页）；主人专属命令带 only_admin，
+    非主人看不到也点不动，命令本身仍由 owner gate 兜底。
     """
     def entries() -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
