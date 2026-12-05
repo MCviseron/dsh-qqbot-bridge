@@ -15,6 +15,17 @@
 
 - （暂无）
 
+## [0.4.2] - 2026-12-06
+
+### 修复
+
+- **表情开关放错位置**：0.4.1 把「自动配表情」塞进 `SWITCHES`，渲染出来夹在「启用人设」和人设输入框之间，打断人设区块。现在改成独立分区「表情包（正文发完再补一张；本地按情绪挑图）」，里面是开关 + 概率 + 间隔 + 防重复窗口 + 会话黑名单；面板顺序变成 … 过滤与目录 → 表情包 → 运行日志。
+- **一批配置键此前在面板上根本看不到**：补出 `judge_target_ratio`（闲聊目标开口占比）、`admin_owner_window_s`（管理指令主人免确认窗口）、`debounce_max_ms`（连发合并上限）、`image_cache_s`（图片缓存）、`stream_min_chars`（流式最少字数）、`stream_max_chunks`（流式最多帧数），并把 `quote_probe` 做成开关（调试用）。
+
+### 说明
+
+- 审计口径：`bot/runtime_config.py` 里共 **66** 个键，面板现在可改 **58** 个。剩下 8 个是有意不暴露或不适合手改的：`persona_group` / `persona_c2c` / `group_mode` / `quiet_hours` / `quiet_enabled`（都有专门控件，只是不走通用表格）、`panel_host` / `panel_port` / `desired_running`（面板自身与进程状态，改了会把自己锁死）。
+
 ## [0.4.1] - 2026-12-06
 
 ### 修复

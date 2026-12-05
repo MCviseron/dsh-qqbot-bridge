@@ -142,9 +142,10 @@ window.__ModuleLoader__.load({
       judge_score_output: ["判断用打分制", "让模型先给 0~3 分的开口意愿，再按阈值决定发不发"],
       persona_enabled: ["启用人设", "只在新会话的第一条消息里发一次；会话已有历史就不再重复"],
       sticker_auto: ["自动配表情", "正文发完后再补一张表情；这一轮已经发过图或文件就不补"],
+      quote_probe: ["引用探测（调试）", "把引用原文与来源打印到日志，排查问题时才需要"],
     }
 
-    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","persona_enabled","sticker_auto"]
+    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","persona_enabled","quote_probe"]
       .map(function (key) { return [key, LABELS[key][0], LABELS[key][1]] })
 
     // 静默时段：开始/结束时间 + 最右侧开关，并实时显示"当前是否静默、下次切换"
@@ -180,8 +181,12 @@ window.__ModuleLoader__.load({
       ["judge_join_threshold","开口阈值（0~3，越大越安静）",0,3],
       ["judge_silent_streak","连续沉默几次后自动降一档",0,20],
       ["judge_force_per_hour","每小时最多几次降档补开口",0,5],
-      ["sticker_probability","配表情概率（0~1）",0,1,0.05], ["sticker_min_gap","隔几条回复配一张",1,20],
-      ["sticker_recent","防重复窗口（张）",1,20],
+      ["judge_target_ratio","闲聊目标开口占比（0~1）",0,1,0.05],
+      ["admin_owner_window_s","管理指令主人免确认窗口（秒）",0,3600],
+      ["debounce_max_ms","连发合并上限（毫秒）",0,20000],
+      ["image_cache_s","图片缓存（秒）",10,1800],
+      ["stream_min_chars","流式最少字数",5,200],
+      ["stream_max_chunks","流式最多帧数",1,50],
     ]
 
     // 凭据放最前面：装机器人、改 AppID 都在第一屏
@@ -194,7 +199,6 @@ window.__ModuleLoader__.load({
       ["group_allowlist","群白名单（openid，逗号分隔）"],
       ["c2c_allowlist","私聊白名单（同上）"], ["bot_aliases","群内别名（逗号分隔）"],
       ["auto_group_root","自动分组根目录（留空=插件数据目录下的 auto-group）"],
-      ["sticker_blacklist","不配表情的会话（convKey 或末尾片段，逗号分隔）"],
     ]
 
     function QQBridgePage() {
@@ -981,6 +985,27 @@ window.__ModuleLoader__.load({
             h("button", { style: Object.assign({}, T.btn, T.btnPrimary), disabled: busy, onClick: save }, "保存设置"),
             h("button", { style: T.btn, disabled: busy, onClick: function () { setDraft({}); load() } }, "重新读取"),
             h("span", { style: T.hint }, Object.keys(draft).length === 0 ? "（没有改动）" : "（有 " + Object.keys(draft).length + " 项未保存）")),
+          h("div", { style: T.sectionTitle }, "表情包（正文发完再补一张；本地按情绪挑图）"),
+          h(Row, { key: "sticker-auto", title: "自动配表情", hint: "这一轮已经发过图或文件就不补" },
+            h(Switch, { checked: !!value("sticker_auto"), label: "自动配表情", disabled: busy, onChange: function (next) { setValue("sticker_auto", next) } })),
+          [
+            ["sticker_probability", "配表情概率（0~1）", 0, 1, 0.05],
+            ["sticker_min_gap", "隔几条回复配一张", 1, 20, 1],
+            ["sticker_recent", "防重复窗口（张）", 1, 20, 1],
+          ].map(function (item) {
+            return h(Row, { key: item[0], title: item[1] },
+              h("input", {
+                type: "number", min: item[2], max: item[3], step: item[4], style: T.input,
+                value: value(item[0]) === undefined ? "" : value(item[0]),
+                onChange: function (event) { setValue(item[0], Number(event.target.value)) },
+              }))
+          }),
+          h(Row, { key: "sticker-blacklist", title: "不配表情的会话（convKey 或末尾片段，逗号分隔）" },
+            h("input", {
+              style: Object.assign({}, T.input, T.inputWide),
+              value: value("sticker_blacklist") === undefined ? "" : value("sticker_blacklist"),
+              onChange: function (event) { setValue("sticker_blacklist", event.target.value) },
+            })),
           h("div", { style: T.sectionTitle }, "运行日志（最近 200 行）"),
           h("div", { style: T.actions },
             h("button", { style: T.btn, onClick: function () { setPaused(!paused) } }, paused ? "继续刷新" : "暂停刷新"),
