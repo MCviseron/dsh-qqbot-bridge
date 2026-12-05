@@ -145,7 +145,7 @@ window.__ModuleLoader__.load({
       quote_probe: ["引用探测（调试）", "把引用原文与来源打印到日志，排查问题时才需要"],
     }
 
-    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","persona_enabled","quote_probe"]
+    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","quote_probe"]
       .map(function (key) { return [key, LABELS[key][0], LABELS[key][1]] })
 
     // 静默时段：开始/结束时间 + 最右侧开关，并实时显示"当前是否静默、下次切换"
@@ -947,6 +947,10 @@ window.__ModuleLoader__.load({
               h(Switch, { checked: !!value(item[0]), label: item[1], disabled: busy, onChange: function (next) { setValue(item[0], next) } }))
           }),
           h("div", { style: T.sectionTitle }, "人设（只在新会话的第一条消息里发一次）"),
+          // 人设开关放在人设分区里，别再放回 SWITCHES —— 那是所有开关之后才渲染人设输入框，
+          // 任何后加的开关都会把「启用人设」和它的两个输入框拆开（已经犯过一次）。
+          h(Row, { key: "persona-enabled", title: "启用人设", hint: "只在新会话的第一条消息里发一次" },
+            h(Switch, { checked: !!value("persona_enabled"), label: "启用人设", disabled: busy, onChange: function (next) { setValue("persona_enabled", next) } })),
           personaBox("persona_group", "群聊人设", "群聊里带的人设；留空=不启用"),
           personaBox("persona_c2c", "私聊人设", "单聊里带的人设；留空=不启用"),
           h("div", { style: T.sectionTitle }, "群聊节奏与发送"),
