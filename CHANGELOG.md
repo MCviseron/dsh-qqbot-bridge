@@ -1,5 +1,9 @@
 # 变更日志（CHANGELOG）
 
+> **动 `plugin/lib/client.js`（设置页）之前，先读 [`plugin/docs/settings-ui-rules.md`](plugin/docs/settings-ui-rules.md)。**
+> 同一类错（开关被别的开关拆走、分区排到保存按钮之后、新键读不回）已经复发四次，
+> 现在由 `plugin/test/settings-ui.test.mjs` 在 CI 里把关。
+
 本项目的所有显著变更都记录在这里。
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。

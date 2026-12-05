@@ -1,5 +1,8 @@
 # dsh-qq-bridge
 
+> 改设置页（`lib/client.js`）前必读 [`docs/settings-ui-rules.md`](docs/settings-ui-rules.md)；
+> 违反会被 `node test/settings-ui.test.mjs` 拦下（CI 也会跑）。
+
 ## 安装
 
 **规则只有一条：profile 里的 `name` 永远是裸名 `dsh-qq-bridge`，profile 的

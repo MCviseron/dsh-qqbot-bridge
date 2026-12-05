@@ -1,0 +1,41 @@
+/**
+ * 设置页的防复发守卫（静态检查 client.js 源码）。
+ * 背景：同一个坑踩过三次——把「启用人设」「自动配表情」这类带输入框的开关塞进
+ * SWITCHES，导致开关和它的输入框被别的开关拆开；以及表情分区被排到保存按钮之后。
+ * 这些断言让 CI 直接红，而不是靠记得。规则说明见 plugin/docs/settings-ui-rules.md
+ */
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const source = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+
+const failures = []
+function check(condition, label) {
+  if (condition) console.log('ok   ' + label)
+  else { failures.push(label); console.log('FAIL ' + label) }
+}
+
+const switches = (source.match(/const SWITCHES = \[([\s\S]*?)\]/) || [])[1] || ''
+check(!switches.includes('persona_enabled'), 'SWITCHES 不含 persona_enabled（否则开关会离开人设输入框）')
+check(!switches.includes('sticker_auto'), 'SWITCHES 不含 sticker_auto（表情开关必须在表情包里）')
+check(source.includes('key: "persona-enabled"'), '人设分区自带启用人设开关')
+
+const fallback = (source.match(/const FALLBACK = \{([\s\S]*?)\n      \}/) || [])[1] || ''
+for (const key of ['sticker_auto', 'sticker_probability', 'sticker_min_gap', 'sticker_recent', 'sticker_blacklist']) {
+  check(fallback.includes(key), 'FALLBACK 覆盖 ' + key + '（旧机器人进程下也不会显示空白/关闭）')
+}
+
+const stickerAt = source.indexOf('表情包（正文发完再补一张')
+const saveAt = source.indexOf('"保存设置"')
+const logAt = source.indexOf('运行日志（最近 200 行）')
+check(stickerAt > 0, '存在表情包分区')
+check(stickerAt < saveAt, '表情包分区在保存按钮之前（用户指定）')
+check(saveAt < logAt, '运行日志排在保存按钮之后')
+
+if (failures.length > 0) {
+  console.error('\n' + failures.length + ' 项设置页规则被违反，见 plugin/docs/settings-ui-rules.md')
+  process.exit(1)
+}
+console.log('\nALL PASS (settings-ui guards)')
