@@ -354,22 +354,39 @@ PANEL_LIMIT_GROUP = 5
 PANEL_MAX_ITEMS = PANEL_LIMIT_C2C + PANEL_LIMIT_GROUP
 
 
-def build_panels_doc(limit: int = PANEL_LIMIT_C2C, group_limit: int = PANEL_LIMIT_GROUP) -> Dict[str, Any]:
-    """QQ 指令面板：c2c 给全套（受平台条数上限约束），group 只放公开命令。"""
-    def items(include_owner: bool) -> List[Dict[str, str]]:
-        out = []
+def build_panels_doc(page_size: int = PANEL_LIMIT_C2C) -> Dict[str, Any]:
+    """QQ 指令面板：**全部命令都挂上去**，按平台上限分页。
+
+    单个面板最多 PANEL_LIMIT_C2C 条（实测 5 条通过、7 条触发「超出数量限制」），
+    所以 17 条命令拆成多页；主人专属命令带 only_admin，非主人看不到也点不动，
+    但命令本身仍由 owner gate 兜底（即使被调用也会回「该指令只能由主人使用」）。
+    """
+    def entries() -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
         for name, _aliases, desc, owner_only in COMMAND_SPECS:
-            if owner_only and not include_owner:
-                continue
-            out.append({"type": "command", "name": name, "desc": desc})
-            if len(out) >= max(1, limit):
-                break
+            out.append({
+                "type": "command",
+                "name": name,
+                "desc": desc,
+                "only_admin": bool(owner_only),
+            })
         return out
 
-    return {
-        "c2c": {"target_type": "all", "remark": "DSH 指令面板", "items": items(True)[:limit]},
-        "group": {"target_type": "all", "remark": "DSH 群聊指令面板", "items": items(False)[:group_limit]},
-    }
+    def pages(prefix: str, remark: str) -> List[Dict[str, Any]]:
+        items = entries()
+        size = max(1, page_size)
+        chunks = [items[index:index + size] for index in range(0, len(items), size)] or [[]]
+        pages_out: List[Dict[str, Any]] = []
+        for index, chunk in enumerate(chunks):
+            pages_out.append({
+                "key": f"{prefix}-{index + 1}",
+                "target_type": "all",
+                "remark": remark if len(chunks) == 1 else f"{remark}（{index + 1}/{len(chunks)}）",
+                "items": chunk,
+            })
+        return pages_out
+
+    return {"c2c": pages("c2c", "DSH 指令面板"), "group": pages("group", "DSH 群聊指令面板")}
 
 
 def write_panels_doc(path: Optional[Path] = None) -> bool:
