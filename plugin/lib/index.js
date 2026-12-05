@@ -134,6 +134,7 @@ export function apply(ctx, rawConfig) {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
+        creationflags: process.platform === 'win32' ? 0x08000000 : 0,
       })
       child.on('error', (error) => log(`bot supervisor spawn failed: ${error.message}`))
       child.unref()
@@ -834,6 +835,9 @@ export function apply(ctx, rawConfig) {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
+        // detached 会在 Windows 上给子进程一个新控制台，windowsHide 压不住它：
+        // 用户会看到一个黑窗口，关掉它就等于把机器人杀了。CREATE_NO_WINDOW 才真正无窗。
+        creationflags: process.platform === 'win32' ? 0x08000000 : 0,
       })
       child.on('error', (error) => log(`bot autostart failed: ${error.message}`))
       child.unref()

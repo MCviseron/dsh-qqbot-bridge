@@ -15,6 +15,12 @@
 
 - （暂无）
 
+## [0.3.10] - 2026-12-05
+
+### 修复
+
+- **Windows 上弹出黑色控制台窗口，关掉它机器人就断**：`spawn(..., { detached: true, windowsHide: true })` 在 Windows 上仍会给子进程一个新控制台（`windowsHide` 压不住 detached 的新建控制台），那个窗口就是机器人 supervisor；关闭窗口等于发 CTRL_CLOSE，进程跟着退出。现在三处 spawn（`ensureBot` 两处 + 安装器 `runCommand`）都补上 `creationflags: CREATE_NO_WINDOW (0x08000000)`（仅 win32），机器人照旧后台常驻但完全没有窗口。
+
 ## [0.3.9] - 2026-12-05
 
 ### 修复

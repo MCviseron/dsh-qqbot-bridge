@@ -30,7 +30,12 @@ export function runCommand(command, args, options = {}) {
       if (error) fail(error)
       else done(value)
     }
-    const child = spawn(command, args, { cwd: options.cwd, windowsHide: true, shell: false })
+    const child = spawn(command, args, {
+    cwd: options.cwd,
+    windowsHide: true,
+    shell: false,
+    creationflags: process.platform === 'win32' ? 0x08000000 : 0,
+  })
     const timer = setTimeout(() => {
       child.kill()
       settle(new Error(`${command} 超时（${options.timeoutMs ?? 120000}ms）`))
