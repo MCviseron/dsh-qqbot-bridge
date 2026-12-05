@@ -4163,6 +4163,14 @@ def _heartbeat() -> None:
 
 def run_bot() -> int:
     """One bot process, no supervision."""
+    # 单实例：两个 bot 同时连同一个 AppID，QQ 的每条消息会被它们各自回一遍
+    # （实测一条消息回 6 条就是这么来的）。pid 文件里那个还活着就直接退出。
+    existing = _read_pid(CHILD_PID)
+    if existing and existing != os.getpid() and _alive(existing):
+        print(f"[bot] already running as pid={existing}; exiting", flush=True)
+        return 0
+    _write_pid(CHILD_PID, os.getpid())
+
     from dataclasses import replace as dataclass_replace
 
     from runtime_config import RuntimeConfig

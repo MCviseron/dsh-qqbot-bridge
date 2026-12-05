@@ -122,10 +122,38 @@ export function apply(ctx, rawConfig) {
   // python.exe 是控制台程序，detached 时 CREATE_NO_WINDOW 会被忽略，用户就会看到黑窗、
   // 关掉窗等于把机器人杀了。所以优先用 pythonw.exe（GUI 子系统，没有控制台可弹）；
   // pythonw 下 sys.stdout 是 None 会让 print 抛错，因此用 pipe 接管输出写进这里。
+  // 机器人自己会写 <botDir>/state/{supervisor,child}.pid；这两个还活着就不要再拉一个，
+  // 否则两个进程同时连同一个 AppID，一条消息会被回多遍（实测回过 6 条）。
+  const botAlreadyRunning = async (botDir) => {
+    const fs = await import('node:fs')
+    const { join } = await import('node:path')
+    for (const name of ['supervisor.pid', 'child.pid']) {
+      let pid = 0
+      try {
+        pid = Number.parseInt(fs.readFileSync(join(botDir, 'state', name), 'utf8').trim(), 10)
+      } catch (error) {
+        continue
+      }
+      if (!Number.isInteger(pid) || pid <= 0) continue
+      try {
+        process.kill(pid, 0)
+        return pid
+      } catch (error) {
+        continue
+      }
+    }
+    return 0
+  }
+
   const spawnSupervisor = async (pythonPath, botDir) => {
     const { spawn } = await import('node:child_process')
     const fs = await import('node:fs')
     const { join } = await import('node:path')
+    const running = await botAlreadyRunning(botDir)
+    if (running !== 0) {
+      log(`bot already running (pid ${running}); skip spawn`)
+      return { pid: running, reused: true }
+    }
     let exe = pythonPath
     if (/python\.exe$/i.test(pythonPath)) {
       const pyw = pythonPath.replace(/python\.exe$/i, 'pythonw.exe')

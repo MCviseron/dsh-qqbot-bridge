@@ -15,6 +15,12 @@
 
 - （暂无）
 
+## [0.3.13] - 2026-12-05
+
+### 修复
+
+- **一条消息被回多条（实测 6 条）**：多份机器人进程同时连同一个 AppID，各自把同一条消息答了一遍。两侧都加了单实例闸门：① `bot/main.py` 的 `--run` 启动时读 `state/child.pid`，那个 pid 还活着就直接退出（此前只有 supervisor 有闸门，child 可以被两个 supervisor / 遗留孤儿各拉一份）；② 插件 `spawnSupervisor` 先看 `<botDir>/state/{supervisor,child}.pid`，还活着就记 `bot already running (pid N); skip spawn` 直接复用，不再凭空再造一个。
+
 ## [0.3.12] - 2026-12-05
 
 ### 修复
