@@ -105,19 +105,27 @@ def score_item(item: Dict[str, Any], text: str) -> float:
     return score
 
 
+W_EMOTION = 3.0
+
+
 def rank(items: Iterable[Dict[str, Any]], reply_text: str, user_text: str = "") -> List[Tuple[float, Dict[str, Any]]]:
-    """先定情绪（取分数最高的那个），再在该情绪里按标签贴合度排序。"""
+    """给**全部**表情打分排序：情绪命中算加分项，不再先按情绪硬性收窄。
+
+    早先的实现先按情绪筛池再取前 6：命中「赞同」时池子只剩 2 张，
+    再被 score>0 过滤成 1 张，于是同一张表情被反复发（群里 6 连发「对的对的」）。
+    """
     pool = list(items)
     if not pool:
         return []
-    scores = emotion_scores(reply_text, user_text)
+    emotions = emotion_scores(reply_text, user_text)
     text = reply_text + "\n" + user_text
-    if scores:
-        best = max(scores.items(), key=lambda kv: kv[1])[0]
-        scoped = [item for item in pool if item.get("emotion") == best]
-        if scoped:
-            pool = scoped
-    ranked = [(score_item(item, text), item) for item in pool]
+    ranked: List[Tuple[float, Dict[str, Any]]] = []
+    for item in pool:
+        score = score_item(item, text)
+        emotion = str(item.get("emotion") or "")
+        if emotion and emotion in emotions:
+            score += emotions[emotion] * W_EMOTION
+        ranked.append((score, item))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     return ranked
 
@@ -127,24 +135,25 @@ def pick(
     reply_text: str,
     user_text: str = "",
     recent: Optional[List[str]] = None,
-    top_n: int = 6,
+    top_n: int = 8,
     rng: Optional[random.Random] = None,
 ) -> Optional[Dict[str, Any]]:
-    """挑一张：情绪内 top_n 短名单里排除最近用过的，再随机取。"""
+    """全量打分取 top_n，排除最近用过的，再随机一张。
+
+    去重兜底是**全局回退**：候选被排空时从整份清单里排除最近用过的；
+    只有清单本身只剩这些名字时才允许重复 —— 这样"连发同一张"在源头不可能发生。
+    """
     if not items:
         return None
     randomizer = rng or random
     recent_set = set(recent or [])
-
-    def not_recent(pool: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        kept = [item for item in pool if item.get("name") not in recent_set]
-        return kept or pool
-
     ranked = rank(items, reply_text, user_text)
-    head = [item for score, item in ranked[: max(1, int(top_n))] if score > 0]
-    if not head:
-        head = [item for _score, item in ranked[: max(1, int(top_n))]]
-    candidates = not_recent(head)
+    head = ranked[: max(1, int(top_n))]
+    candidates = [(score, item) for score, item in head if item.get("name") not in recent_set]
     if not candidates:
-        return None
-    return randomizer.choice(candidates)
+        candidates = [(score, item) for score, item in ranked if item.get("name") not in recent_set]
+    if not candidates:
+        candidates = ranked
+    # 按分数加权：贴合情绪的更容易被选中，但池子里其它张也有机会
+    weights = [max(1.0, score) for score, _item in candidates]
+    return randomizer.choices([item for _score, item in candidates], weights=weights, k=1)[0]

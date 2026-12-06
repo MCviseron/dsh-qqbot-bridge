@@ -38,8 +38,9 @@ DEFAULTS: Dict[str, Any] = {
     "stuck_turn_s": 180,
     # 表情包：正文之后按语境自动补一张（选图在本地打分，不联网、不花 token）
     "sticker_auto": True,
-    "sticker_probability": 1.0,
-    "sticker_min_gap": 1,
+    # 每条都配图会很吵：默认 35% 概率、至少隔 1 条回复才补一张
+    "sticker_probability": 0.35,
+    "sticker_min_gap": 2,
     "sticker_recent": 5,
     "sticker_blacklist": "",
     # 人设：只在新会话的第一条消息里发一次（关掉则跟以前一样）

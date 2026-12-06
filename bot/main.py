@@ -1843,11 +1843,32 @@ class DSHBot(Client):
         return None
 
     def _sticker_state(self) -> Dict[str, Any]:
+        """表情去重记忆：落盘到 state/sticker_recent.json，重启不清空。"""
         state = getattr(self, "_sticker_runtime", None)
         if state is None:
-            state = {"since": {}, "recent": {}}
+            path = STATE_DIR / "sticker_recent.json"
+            recent: Dict[str, List[str]] = {}
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    for key, value in saved.items():
+                        if isinstance(value, list):
+                            recent[str(key)] = [str(name) for name in value][-20:]
+            except (OSError, ValueError):
+                recent = {}
+            state = {"since": {}, "recent": recent, "path": path}
             self._sticker_runtime = state
         return state
+
+    def _save_sticker_state(self) -> None:
+        state = getattr(self, "_sticker_runtime", None)
+        if not isinstance(state, dict) or "path" not in state:
+            return
+        try:
+            payload = {key: value[-20:] for key, value in state["recent"].items() if value}
+            state["path"].write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except OSError as error:
+            log.debug("sticker state save failed: %s", error)
 
     async def _maybe_decorate(self, conv_key: str) -> None:
         """正文发完之后补一张表情（这一轮已经发过图就不补）。
@@ -1906,6 +1927,7 @@ class DSHBot(Client):
         state["recent"][conv_key] = (state["recent"].get(conv_key, []) + [item["name"]])[-window:]
         try:
             await self._send_file(target, str(path))
+            self._save_sticker_state()
             self._bump("sticker_sent")
             log.info("sticker %s -> %s (emotion=%s)", item["name"], conv_key, item.get("emotion") or "-")
         except Exception as error:  # noqa: BLE001 - 表情失败不能影响聊天

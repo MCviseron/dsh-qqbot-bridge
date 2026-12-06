@@ -1,6 +1,9 @@
-"""表情选图的最小回归：情绪命中、防重复、兜底。"""
+"""表情选图回归：情绪排序、全局去重、无情绪退化、清单加载。
+
+历史教训（都已修）：先按情绪筛池会把「赞同」压成 1 张 → 同一张连发；
+候选池内去重会在只剩 1 张时空转；无情绪时只在前 6 张里打转。
+"""
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,39 +17,55 @@ def items():
         {"name": "好耶", "file": "好耶.jpg", "emotion": "开心", "tags": ["好", "棒"], "use": "成了", "meme": ""},
         {"name": "疑惑企鹅", "file": "疑惑企鹅.jpg", "emotion": "疑惑", "tags": ["疑惑", "为什么"], "use": "没看懂", "meme": ""},
         {"name": "达咩", "file": "达咩.jpg", "emotion": "拒绝", "tags": ["不行", "拒绝"], "use": "拒绝", "meme": ""},
+        {"name": "对的对的", "file": "对的对的.jpg", "emotion": "赞同", "tags": ["对", "没错"], "use": "附和", "meme": ""},
+        {"name": "收到", "file": "收到.jpg", "emotion": "赞同", "tags": ["收到", "明白"], "use": "答应", "meme": ""},
     ]
 
 
-def test_emotion_pick():
+def test_emotion_ranks_first():
     pool = items()
-    assert stickers.pick(pool, "那先歇会儿吧", "今天好累")["name"] == "摸鱼中"
-    assert stickers.pick(pool, "成了", "我们赢了")["name"] == "好耶"
-    assert stickers.pick(pool, "没看懂", "这是什么意思")["name"] == "疑惑企鹅"
-    assert stickers.pick(pool, "达咩", "不行不行")["name"] == "达咩"
-    print("ok   emotion -> sticker")
+    for reply, user, expected in [
+        ("那先歇会儿吧", "今天好累", "摸鱼中"),
+        ("没看懂", "这是什么意思", "疑惑企鹅"),
+        ("达咩", "不行不行", "达咩"),
+    ]:
+        ranked = stickers.rank(pool, reply, user)
+        assert ranked[0][1]["name"] == expected, (reply, ranked[0][1]["name"], expected)
+    print("ok   emotion ranks first")
 
 
-def test_recent_excluded():
-    pool = items() + [
-        {"name": "寿来", "file": "寿来.jpg", "emotion": "开心", "tags": ["生日", "祝福"], "use": "生日", "meme": ""},
-    ]
-    first = stickers.pick(pool, "成了", "我们赢了")
-    assert first is not None
-    for _ in range(6):
-        second = stickers.pick(pool, "成了", "我们赢了", recent=[first["name"]])
-        assert second is not None and second["name"] != first["name"], "最近用过的不该立刻重复"
+def test_no_immediate_repeat():
+    pool = items()
+    for _ in range(30):
+        picked = stickers.pick(pool, "确实是这样", "对的对的", recent=["对的对的"])
+        assert picked is not None and picked["name"] != "对的对的", picked["name"]
+    print("ok   never repeats the most recent sticker")
+
+
+def test_global_fallback_when_all_recent():
+    pool = items()
+    picked = stickers.pick(pool, "收到", "", recent=[item["name"] for item in pool])
+    assert picked is not None, "全部都在 recent 里也必须还一张，不能空转"
+    print("ok   global fallback when everything is recent")
+
+
+def test_recent_excluded_prefers_fresh():
+    pool = items()
+    seen = set()
+    for _ in range(40):
+        seen.add(stickers.pick(pool, "今天好累", "", recent=["摸鱼中"])["name"])
+    assert "摸鱼中" not in seen, "recent 里的不该再出现"
     print("ok   recent excluded")
 
-    # 该情绪下只剩一张时必须允许重复（否则永远发不出表情）
-    single = [item for item in items() if item["emotion"] == "疑惑"]
-    assert stickers.pick(single, "没看懂", "这是什么意思", recent=["疑惑企鹅"]) is not None
-    print("ok   single-item emotion falls back")
 
-
-def test_fallback_without_emotion():
-    pool = [{"name": "omg", "file": "omg.png", "emotion": "", "tags": [], "use": "", "meme": ""}]
-    assert stickers.pick(pool, "随便说点", "")["name"] == "omg"
-    print("ok   fallback without emotion")
+def test_without_emotion_uses_whole_list():
+    manifest = stickers.load_index(Path(__file__).resolve().parent / "assets" / "stickers")
+    seen = set()
+    for _ in range(60):
+        picked = stickers.pick(manifest, "嗯嗯", "")
+        seen.add(picked["name"])
+    assert len(seen) >= 8, ("无情绪时不该只在前几张里打转", sorted(seen))
+    print("ok   no-emotion picks spread over", len(seen), "stickers")
 
 
 def test_empty_pool():
@@ -62,9 +81,11 @@ def test_manifest_loads():
     print("ok   manifest loads", len(loaded), "items")
 
 
-test_emotion_pick()
-test_recent_excluded()
-test_fallback_without_emotion()
+test_emotion_ranks_first()
+test_no_immediate_repeat()
+test_global_fallback_when_all_recent()
+test_recent_excluded_prefers_fresh()
+test_without_emotion_uses_whole_list()
 test_empty_pool()
 test_manifest_loads()
 print("ALL PASS")
