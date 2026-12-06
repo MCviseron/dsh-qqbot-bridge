@@ -1879,6 +1879,15 @@ class DSHBot(Client):
         if item is None:
             state["since"][conv_key] = spoken
             return
+        # 连续发同一张很难看：命中"上一张"就换一张；换不出来（该情绪只有这一张）宁可这轮不发
+        if recent and item["name"] == recent[-1]:
+            others = [entry for entry in self.sticker_items() if entry["name"] != item["name"]]
+            alternative = sticker_index.pick(others, reply_text, user_text, recent=recent) if others else None
+            if alternative is None:
+                state["since"][conv_key] = spoken
+                log.info("sticker skipped in %s: only candidate was just used", conv_key)
+                return
+            item = alternative
         path = STICKER_DIR / (item.get("file") or f"{item['name']}.png")
         if not path.exists():
             for suffix in (".png", ".gif", ".jpg", ".jpeg", ".webp"):

@@ -911,15 +911,9 @@ export function apply(ctx, rawConfig) {
   // the host half re-spawns the supervised bot whenever the panel is missing.
   const ensureBot = async () => {
     if (config.autoStartBot !== true) return
+    // 先比版本再谈存活：机器人"活着但跑旧代码"是最坑的状态（旧 bug 全在、面板也看不出来），
+    // 这里必须排在 /health 提前 return 之前。
     try {
-      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/health`, { signal: AbortSignal.timeout(4000) })
-      if (response.ok) return
-    } catch {
-      // panel unreachable -> the supervisor is gone, start it
-    }
-    try {
-      // 插件升级后运行副本还是旧的（只有点一次安装才会重抄）：这里比对版本标记，
-      // 不一致就静默重抄，保证修好的代码真的落在跑起来的那份 bot 上。
       const fresh = await installer.ensureFresh()
       if (fresh.updated === true) {
         log(`bot code refreshed: ${fresh.previous} → ${fresh.version}`)
@@ -927,6 +921,16 @@ export function apply(ctx, rawConfig) {
         return
       }
       if (typeof fresh.error === 'string') log(`bot code refresh failed: ${fresh.error}`)
+    } catch (error) {
+      log(`bot code refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/health`, { signal: AbortSignal.timeout(4000) })
+      if (response.ok) return
+    } catch {
+      // panel unreachable -> the supervisor is gone, start it
+    }
+    try {
       // 一键装过就按 install.json 里的 venv 解释器和安装目录启动
       const installed = await readInstall(config.dataDir)
       const pythonPath = typeof installed?.pythonPath === 'string' && installed.pythonPath !== '' ? installed.pythonPath : config.pythonPath
