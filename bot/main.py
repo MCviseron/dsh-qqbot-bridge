@@ -443,13 +443,18 @@ def command_keyboard() -> Dict[str, Any]:
 
 
 def question_keyboard(question_id: str, options: list) -> Dict[str, Any]:
-    """One button per option; clicking answers the pending dsh question."""
+    """One button per option; clicking answers the pending dsh question.
+
+    QQ 的按钮宽度有限：两列排布时长文案会被截成「到了，按钮可点（…」。
+    所以有长选项时改成一列一行（整行宽度），并把上限放到 20 字。
+    """
     buttons = []
-    for index, label in enumerate(options[:8]):
-        text = str(label)
+    labels = [str(item) for item in options[:8]]
+    per_row = 1 if labels and max(len(text) for text in labels) > 8 else 2
+    for index, text in enumerate(labels):
         buttons.append({
             "id": f"{question_id}:{index}",
-            "render_data": {"label": text[:12], "visited_label": "✓ 已选", "style": 1},
+            "render_data": {"label": text[:20], "visited_label": "✓ 已选", "style": 1},
             "action": {
                 "type": 1,
                 "permission": {"type": 2},
@@ -458,7 +463,7 @@ def question_keyboard(question_id: str, options: list) -> Dict[str, Any]:
                 "unsupport_tips": "请升级 QQ 后使用按钮，或直接回复选项序号",
             },
         })
-    rows = [{"buttons": buttons[i:i + 2]} for i in range(0, len(buttons), 2)]
+    rows = [{"buttons": buttons[i:i + per_row]} for i in range(0, len(buttons), per_row)]
     return {"content": {"rows": rows}}
 
 
