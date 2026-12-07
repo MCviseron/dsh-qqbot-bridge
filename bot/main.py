@@ -2768,15 +2768,17 @@ class DSHBot(Client):
                             path.unlink(missing_ok=True)
                             continue
                         conv_key = str(payload.get("convKey") or "")
+                        # 未映射会话（gui:xxx）没有真实会话，投递目标由 payload 单独给
+                        deliver_to = str(payload.get("target") or "") or conv_key
                         question_id = str(payload.get("id") or "")
                         text = str(payload.get("question") or "")
                         options = [str(item) for item in (payload.get("options") or [])]
-                        if conv_key and question_id and options:
+                        if deliver_to and question_id and options:
                             body = "**需要你确认**" + chr(10) + chr(10) + text + chr(10) + chr(10)
                             body += chr(10).join(f"{i + 1}. {label}" for i, label in enumerate(options))
                             self._bump("questions")
                             self._timeline("question", question_id[:8])
-                            await self.send_text(conv_key, body, keyboard=question_keyboard(question_id, options))
+                            await self.send_text(deliver_to, body, keyboard=question_keyboard(question_id, options))
                             log.info("question %s delivered to %s", short_id(question_id), conv_key)
                         path.unlink(missing_ok=True)
             except Exception as error:  # noqa: BLE001 - never let the watcher die

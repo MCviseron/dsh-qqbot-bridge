@@ -24,10 +24,11 @@
 ### 新增
 
 - **接管所有会话的审批（开关 `takeoverAllSessions`，默认 false）**：关着就是原来的逻辑——只有映射到 QQ 的会话才走机器人，其它会话 `next()` 交回 GUI；开着时未映射会话（GUI 会话、子代理）的审批也投到**主人私聊**，条目上带来源标签 `gui:<session 前 8 位>`，超时沿用 `approvalTimeoutMs` 并按拒绝处理。没有主人私聊（还没 `/绑定`）时记一行 `takeover skipped: no owner c2c bound yet` 并回落 GUI，绝不吞掉审批。
-- **提问通道吃同一个开关**：`questionChannel` 仍是独立开关（默认关，历史上有过崩宿主）；开启后范围与审批一致，未映射会话的提问同样投到主人私聊。
+- **提问不再单开一个开关**：面板上只有「接管所有会话的审批与提问」一个开关，开着时审批与提问都投到主人私聊（原「提问也走 QQ」开关撤掉，避免两个开关语义重叠）；`questionChannel` 降级成内部默认值，接管关闭时仍按它决定 QQ 会话的提问是否走 QQ。
 - **面板新增「审批与提问」分区**（过滤与目录之后、表情包之前）：接管开关、提问走 QQ（实验）、审批/提问超时（毫秒）。
 - **这三个开关走插件自己的设置通道**：它们不属于机器人配置（写进 `bot/config.json` 只会得到 `unknown`，所以第一版"开关打不开"）。现在宿主插件新增 `POST /settings`（带 `x-qqbridge-settings: 1` 头免 token，端口仅回环），值落在 `<插件数据目录>/settings.json`，启动时叠加到插件配置；面板这三个控件直接读写它，改完即时生效、不需要点保存。
-  > 新增宿主侧路由，**升级后必须重启一次 DSH** 才会出现。`plugin/test/settings-ui.test.mjs` 把分区顺序与 FALLBACK 覆盖率一起纳入 CI 守卫。
+  > 新增宿主侧路由，**升级后必须重启一次 DSH** 才会出现。
+- **未映射会话的提问也要投得出去**：`gui:xxx` 这类标签没有真实 QQ 会话，原来会被机器人拒收（"cannot answer unknown conversation"）。现在插件把 `target`（主人私聊）一并传给机器人面板，`/api/question` 透传到文件队列，`_question_loop` 用 `target` 投递、`convKey` 只作展示标签。`plugin/test/settings-ui.test.mjs` 把分区顺序与 FALLBACK 覆盖率一起纳入 CI 守卫。
 
 ### 测试
 

@@ -82,6 +82,39 @@ const answered = await fetch(url + '/approval', {
 check(answered?.ok === true, 'bridge accepts the approval answer')
 check(await decision === 'allowed-once', 'decision returns allowed-once to the agent')
 
+
+// 提问通道：接管开着时，未映射会话的提问也要投到主人私聊（bot 面板的 /api/question）
+const questionHandler = listeners.get('user-questions/request')
+check(typeof questionHandler === 'function', 'user-questions/request listener installed under takeover')
+const posted = []
+const realFetch = globalThis.fetch
+globalThis.fetch = async (input, init) => {
+  const target = String(input)
+  if (target.includes(':39062/api/question')) {
+    posted.push(JSON.parse(String(init?.body ?? '{}')))
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  return realFetch(input, init)
+}
+const questionPromise = questionHandler(
+  { agent: { id: 'unmapped-agent-9' }, questions: [{ question: '选哪个', options: [{ label: 'A' }, { label: 'B' }] }] },
+  async () => ({ answers: [] }),
+)
+await delay(120)
+globalThis.fetch = realFetch
+check(posted.length === 1, 'question is posted to the bot panel')
+check(String(posted[0]?.convKey || '').startsWith('gui:'), 'question convKey is labelled gui:<id>')
+check(posted[0]?.target === 'c2c:owner', 'question delivers to the owner c2c')
+
+const answeredQuestion = await fetch(url + '/answer', {
+  method: 'POST',
+  headers: auth,
+  body: JSON.stringify({ id: posted[0].id, index: 1 }),
+}).then(r => r.json())
+check(answeredQuestion?.ok === true, 'bridge accepts the question answer')
+const questionResult = await questionPromise
+check(questionResult?.answers?.[0]?.selected?.[0] === 'B', 'question answer maps back to the option label')
+
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' failure(s)')
   process.exit(1)

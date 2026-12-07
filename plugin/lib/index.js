@@ -313,12 +313,13 @@ export function apply(ctx, rawConfig) {
   // 提问通道：pending 表 + QQ 卡片投递（单题单选；多题/多选下一步）
   const questionPending = new Map()
   const sessionToConv = new Map()
-  const askOnQq = async (convKey, id, question, options) => {
+  const askOnQq = async (convKey, id, question, options, target) => {
     const port = Number(config.panelPort) || 39062
     const response = await fetch(`http://127.0.0.1:${port}/api/question`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ convKey, id, question, options }),
+      // target 是投递目标（gui:xxx 这类标签没有真实会话，需要主人私聊）
+      body: JSON.stringify({ convKey, target: target || '', id, question, options }),
     })
     if (!response.ok) throw new Error(`bot question endpoint HTTP ${response.status}`)
   }
@@ -391,7 +392,7 @@ export function apply(ctx, rawConfig) {
             reject(error)
           })
         }
-        void askOnQq(target ?? convKey, id, String(first.question ?? ""), labels).catch((error) => {
+        void askOnQq(convKey, id, String(first.question ?? ""), labels, target ?? convKey).catch((error) => {
           questionPending.delete(id)
           reject(error instanceof Error ? error : new Error(String(error)))
         })
@@ -1038,7 +1039,8 @@ export function apply(ctx, rawConfig) {
   ctx.effect(() => {
     // 提问通道默认关闭：DSH 的 user-questions/request 是瀑布事件，
     // 处理不当会让宿主 abort 并崩溃（crash-…-host.log）。稳定性验证通过后再打开。
-    if (config.questionChannel === false) return () => {}
+    // 接管所有会话时提问也一起走 QQ；否则仍由 questionChannel 单独控制（默认关）
+    if (config.questionChannel === false && config.takeoverAllSessions !== true) return () => {}
     const dispose = installQuestionChannel()
     return () => { try { dispose() } catch (error) { /* already gone */ } }
   }, 'dsh-qq-bridge: question channel')

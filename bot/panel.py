@@ -105,6 +105,8 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         except Exception:
             return web.json_response({"ok": False, "error": "bad json"}, status=400)
         conv_key = str((body or {}).get("convKey") or "")
+        # gui:xxx 这类没有真实会话的标签，投递目标单独给（主人私聊）
+        target = str((body or {}).get("target") or "")
         question_id = str((body or {}).get("id") or "")
         text = str((body or {}).get("question") or "")
         options = [str(item) for item in ((body or {}).get("options") or [])]
@@ -114,7 +116,7 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         outbox = Path("state") / "questions"
         outbox.mkdir(parents=True, exist_ok=True)
         (outbox / f"{question_id}.json").write_text(
-            json.dumps({"convKey": conv_key, "id": question_id, "question": text, "options": options}, ensure_ascii=False),
+            json.dumps({"convKey": conv_key, "target": target, "id": question_id, "question": text, "options": options}, ensure_ascii=False),
             encoding="utf-8",
         )
         return web.json_response({"ok": True})

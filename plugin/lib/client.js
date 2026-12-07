@@ -1031,10 +1031,8 @@ window.__ModuleLoader__.load({
               }))
           }),
           h("div", { style: T.sectionTitle }, "审批与提问"),
-          h(Row, { key: "takeover", title: "接管所有会话的审批与提问", hint: "关（默认）= 只接管 QQ 会话，其它会话回落 GUI；开 = GUI 会话与子代理的审批也投到你的私聊。改完立即生效，不需要点保存" },
+          h(Row, { key: "takeover", title: "接管所有会话的审批与提问", hint: "关（默认）= 只管 QQ 会话的审批与提问，其它会话回落 GUI；开 = GUI 会话、子代理的审批与提问都投到你的私聊。改完立即生效，不需要点保存" },
             h(Switch, { checked: !!pluginValue("takeoverAllSessions"), label: "接管所有会话", onChange: function (next) { void savePluginSetting("takeoverAllSessions", next) } })),
-          h(Row, { key: "question-channel", title: "提问也走 QQ（实验）", hint: "DSH 的提问是瀑布事件；曾导致宿主崩溃，默认关，先用 QQ 会话验证" },
-            h(Switch, { checked: !!pluginValue("questionChannel"), label: "提问走 QQ", onChange: function (next) { void savePluginSetting("questionChannel", next) } })),
           h(Row, { key: "approval-timeout", title: "审批/提问超时（毫秒，超时按拒绝处理）" },
             h("input", {
               type: "number", min: 10000, max: 900000, step: 5000, style: T.input,
