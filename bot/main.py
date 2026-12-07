@@ -3165,7 +3165,10 @@ class DSHBot(Client):
                 if delivered:
                     self._spawn_files(conv_key, str(state.get("text") or ""))
                     if state.get("turn_id"):
-                        self._streamed_turns[str(state["turn_id"])] = time.time()
+                        # 分段 id 形如 <turnId>#<n>：按基准 turnId 记账，
+                        # 这样 turn/end 的耐久回复会被判定为"已经流式送出"而不再重发。
+                        base_turn = str(state["turn_id"]).split("#", 1)[0]
+                        self._streamed_turns[base_turn] = time.time()
                         if len(self._streamed_turns) > 50:
                             for stale in sorted(self._streamed_turns, key=self._streamed_turns.get)[:10]:
                                 self._streamed_turns.pop(stale, None)

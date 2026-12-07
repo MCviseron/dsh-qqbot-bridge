@@ -134,6 +134,53 @@ async def main():
     print(("ok   " if ok5 else "FAIL ") + "群聊不发流式（平台不支持）")
     failures += 0 if ok5 else 1
 
+    # --- 段落边界闭合：一段说完立刻封口，后面的正文另起一条 ---
+    bot = make_bot()
+    conv = target(bot)
+    # 第 1 段：增量 + assistant/message 触发封口（turnId 带 #0）
+    await bot._handle_stream({"convKey": conv, "turnId": "T#0", "text": "第一段", "final": False})
+    await bot._handle_stream({"convKey": conv, "turnId": "T#0", "text": "第一段正文", "final": True})
+    first_frames = [c for c in bot.api.streams if not c.get("plain")]
+    sealed_first = [c for c in first_frames if c.get("input_state") == 10]
+    ok6 = len(sealed_first) == 1 and "第一段正文" in sealed_first[-1]["content_raw"]
+    print(("ok   " if ok6 else "FAIL ") + "中途段落立即封口单独成一条（不等 turn/end）")
+    failures += 0 if ok6 else 1
+    ok6b = conv not in bot._streams
+    print(("ok   " if ok6b else "FAIL ") + "封口后状态已释放（不会卡在生成中）")
+    failures += 0 if ok6b else 1
+
+    # 第 2 段：新内容另起一条，且只有一条新的流式气泡
+    before = len([c for c in bot.api.streams if not c.get("plain")])
+    await bot._handle_stream({"convKey": conv, "turnId": "T#1", "text": "第二段", "final": False})
+    await bot._handle_stream({"convKey": conv, "turnId": "T#1", "text": "第二段正文", "final": True})
+    after = [c for c in bot.api.streams if not c.get("plain")]
+    ok7 = len(after) > before and "第二段正文" in after[-1]["content_raw"] and after[-1]["input_state"] == 10
+    print(("ok   " if ok7 else "FAIL ") + "后续段落另起一条消息（多段各一条）")
+    failures += 0 if ok7 else 1
+
+    # 两段内容各自独立：第一条里不该混进第二段
+    ok8 = "第二段" not in sealed_first[-1]["content_raw"]
+    print(("ok   " if ok8 else "FAIL ") + "段落之间内容不串（无重复发送）")
+    failures += 0 if ok8 else 1
+
+    # turn/end 的耐久回复：已被分段送过 -> 必须被丢弃，不能整段重发
+    plain_before = len([c for c in bot.api.streams if c.get("plain")])
+    await bot._handle_event({"type": "reply", "convKey": conv, "turnId": "T", "text": "第一段正文" + chr(10) + chr(10) + "第二段正文", "tools": []})
+    plain_after = len([c for c in bot.api.streams if c.get("plain")])
+    ok9 = plain_after == plain_before
+    print(("ok   " if ok9 else "FAIL ") + "最终答复不重复发（分段已送则抑制耐久回复）")
+    failures += 0 if ok9 else 1
+
+    # 重复投递同一段的 final：只封一次
+    bot = make_bot()
+    conv = target(bot)
+    await bot._handle_stream({"convKey": conv, "turnId": "D#0", "text": "只发一次", "final": True})
+    dup_before = len(bot.api.streams)
+    await bot._handle_stream({"convKey": conv, "turnId": "D#0", "text": "只发一次", "final": True})
+    ok10 = len(bot.api.streams) == dup_before
+    print(("ok   " if ok10 else "FAIL ") + "同一段重复 final 不重发")
+    failures += 0 if ok10 else 1
+
     print("ALL PASS" if failures == 0 else f"{failures} FAILED")
     return 0 if failures == 0 else 1
 

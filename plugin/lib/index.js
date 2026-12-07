@@ -1113,6 +1113,9 @@ export function apply(ctx, rawConfig) {
   // instead of sessionController.follow() (which only yields step snapshots).
   const streams = new Map()          // sessionId -> convKey
   const agentSessions = new Map()    // agentId -> sessionId
+  // 段落分段：一段正文说完就立刻封口成一条消息，后面的正文另起一个气泡。
+  // { n: 已封段数, delta: 本段累计的流式增量 }
+  const streamSegs = new Map()       // sessionId -> { n, delta }
 
   const startStream = (sessionId, convKey) => {
     if (config.streamEnabled !== true) return
@@ -1144,6 +1147,8 @@ export function apply(ctx, rawConfig) {
     if (frame.type !== 'chunk') return
     const chunk = frame.chunk
     if (chunk?.type !== 'text-delta' || typeof chunk.text !== 'string' || chunk.text === '') return
+    const seg = streamSegs.get(sessionId)
+    if (seg !== undefined) seg.delta += chunk.text
     bridge.push({
       type: 'stream',
       convKey,
@@ -1181,6 +1186,7 @@ export function apply(ctx, rawConfig) {
     }
     if (event.type === 'turn/start') {
       turns.set(sessionId, { texts: [], tools: [], turnId: `${Date.now().toString(36)}-${sessionId.slice(-6)}` })
+      streamSegs.set(sessionId, { n: 0, delta: '' })
       startStream(sessionId, convKey)
       return
     }
@@ -1188,7 +1194,22 @@ export function apply(ctx, rawConfig) {
       const state = turns.get(sessionId)
       if (state === undefined) return
       const text = textOf(data.message)
-      if (text.trim() !== '') state.texts.push(text)
+      if (text.trim() === '') return
+      state.texts.push(text)
+      // 一条 assistant 消息 = 一段完整正文：立刻封口单独成一条，
+      // 不等 turn/end（回合里可能还有很长的工具执行，用户会以为卡住）。
+      const seg = streamSegs.get(sessionId) ?? { n: 0, delta: '' }
+      const index = seg.n
+      seg.n = index + 1
+      seg.delta = ''
+      streamSegs.set(sessionId, seg)
+      bridge.push({
+        type: 'stream',
+        convKey,
+        turnId: `${state.turnId ?? ''}#${index}`,
+        text,
+        final: true,
+      })
       return
     }
     if (event.type === 'tool/call') {
@@ -1203,9 +1224,21 @@ export function apply(ctx, rawConfig) {
     }
     if (event.type === 'turn/end') {
       const state = turns.get(sessionId) ?? { texts: [], tools: [] }
+      const seg = streamSegs.get(sessionId)
       turns.delete(sessionId)
+      streamSegs.delete(sessionId)
       stopStream(sessionId)
-      bridge.push({ type: 'stream', convKey, turnId: state.turnId ?? '', text: state.texts.join('\n\n').trim(), final: true })
+      // 兜底：还有没封口的增量（assistant/message 缺失的异常路径）就在收尾时封掉。
+      // 已经按段封过的内容不再整体重发，否则同一段话会重复出现。
+      if (seg !== undefined && String(seg.delta).trim() !== '') {
+        bridge.push({
+          type: 'stream',
+          convKey,
+          turnId: `${state.turnId ?? ''}#${seg.n}`,
+          text: seg.delta,
+          final: true,
+        })
+      }
       // data.reason is an object on this host generation; never ship "[object Object]"
       const rawReason = data.reason
       const reason = typeof rawReason === 'string'
