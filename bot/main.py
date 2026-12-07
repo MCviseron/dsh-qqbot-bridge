@@ -4346,7 +4346,9 @@ def _scene_ext(scene):
 
 
 AT_EVERYONE_TOKEN = "<qqbot-at-everyone />"
-OPENID_RE = re.compile(r"@?(?<!群友)(?<![0-9A-Za-z])([0-9A-Fa-f]{6,32})(?![0-9A-Za-z])")
+# 只洗真正的 openid（32 位十六进制）。别把 6~15 位的短 id 也当成 openid：
+# 早先写成 {6,32}，结果插件传来的 gui:dbaf58 被改成了「@群友DBAF58」。
+OPENID_RE = re.compile(r"@?(?<!群友)(?<![0-9A-Za-z])([0-9A-Fa-f]{16,32})(?![0-9A-Za-z])")
 _AT_ALIAS_RE = re.compile(r"@群友([0-9A-Fa-f]{4,8})")
 
 

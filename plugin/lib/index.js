@@ -546,7 +546,11 @@ export function apply(ctx, rawConfig) {
       }
     }
     const title = String(sessionTitles.map.get(key) || '').trim()
-    return title === '' ? '' : title.slice(0, 24)
+    if (title === '') {
+      log(`session title missing: id=${key.slice(0, 12)} known=${sessionTitles.map.size}`)
+      return ''
+    }
+    return title.slice(0, 24)
   }
   const sourceLabel = async (sessionId) => {
     const title = await sessionTitleOf(sessionId)
