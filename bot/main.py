@@ -2805,7 +2805,9 @@ class DSHBot(Client):
                         # 未映射会话（gui:xxx）没有真实会话：优先用 payload 给的 target，
                         # 其次回落到主人私聊（老插件不带 target 时也能弹卡片）
                         deliver_to = str(payload.get("target") or "") or conv_key
-                        if deliver_to.startswith("gui:"):
+                        # convKey 现在可能是会话标题或 gui: 标签（都不是真实会话）；
+                        # 只要不是 c2c:/group: 就一律回落到主人私聊，别往标题串上发。
+                        if not deliver_to.startswith(("c2c:", "group:")):
                             deliver_to = self._owner_conv() or deliver_to
                         question_id = str(payload.get("id") or "")
                         text = str(payload.get("question") or "")
