@@ -870,6 +870,16 @@ class DSHBot(Client):
             return f"QQ 私聊 …{short_id(openid)}"
         return conv_key
 
+    def source_label(self, conv_key: Any) -> str:
+        """卡片上的"来源"：GUI 会话显示成「GUI 会话 <短 id>」，QQ 会话用 conv_label 的写法。"""
+        text = str(conv_key or "").strip()
+        if text.startswith("gui:"):
+            tail = text[4:].strip()
+            return ("GUI 会话 " + tail) if tail else "GUI 会话"
+        if text == "":
+            return "未知来源"
+        return self.conv_label(text)
+
     def _owner_conv(self) -> str:
         return f"c2c:{self.owner_openid}" if self.owner_openid else ""
 
@@ -2803,7 +2813,7 @@ class DSHBot(Client):
                         if deliver_to and question_id and options:
                             body = card_block(
                                 "需要你确认",
-                                [text, "来源：" + self.conv_label(payload.get("convKey") or deliver_to)],
+                                [text, "来源：" + self.source_label(payload.get("convKey") or "")],
                                 options,
                                 "点下面的按钮，或直接回复序号。",
                             )
@@ -3175,7 +3185,7 @@ class DSHBot(Client):
             quotes.append(f"参数：\u0060{arguments}\u0060")
         if reason:
             quotes.append(f"理由：{reason}")
-        quotes.append("来源：" + self.conv_label(str(event.get('convKey') or '')))
+        quotes.append("来源：" + self.source_label(event.get("convKey")))
         body = [card_block(
             "⚠️ 需要你授权一次操作",
             quotes,
