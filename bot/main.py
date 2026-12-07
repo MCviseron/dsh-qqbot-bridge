@@ -1427,15 +1427,8 @@ class DSHBot(Client):
             await self.send_text(conv_key, f"机器人邀请链接：{await self.share_link()}")
             return True
         if lowered in WINDOW_COMMANDS and self.rt_bool("capture_enabled", True):
-            ok, listing = await self._run_capture(["-List"])
             rows: List[str] = []
-            for raw in listing.splitlines():
-                parts = raw.split("\t")
-                if len(parts) < 2:
-                    continue
-                title = parts[1].strip()
-                if not title:
-                    continue
+            for title in await self._list_windows():
                 if len(title) > 34:
                     title = title[:34] + "…"
                 rows.append(f"{len(rows) + 1}. {title}")
@@ -1501,8 +1494,8 @@ class DSHBot(Client):
             return True
         return False
 
-    async def _run_capture(self, args: List[str], out: Optional[str] = None) -> Tuple[bool, str]:
-        """Run tools/window-capture.ps1 and return (ok, captured path or message)."""
+    async def _capture_run(self, args: List[str], out: Optional[str] = None) -> Tuple[bool, str, str]:
+        """Run tools/window-capture.ps1; return (ran, full stdout, stderr). No truncation."""
         command = [
             "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(CAPTURE_SCRIPT), *args,
@@ -1515,13 +1508,34 @@ class DSHBot(Client):
             )
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=45)
         except (OSError, asyncio.TimeoutError) as error:
-            return False, f"截屏失败：{error}"
+            return False, "", f"截屏失败：{error}"
         text = (stdout or b"").decode("utf-8", "replace")
         detail = (stderr or b"").decode("utf-8", "replace").strip()
+        return process.returncode == 0, text, detail
+
+    async def _run_capture(self, args: List[str], out: Optional[str] = None) -> Tuple[bool, str]:
+        """Capture path: success is a `CAPTURED <path>` line; failure text is bounded."""
+        _ran, text, detail = await self._capture_run(args, out)
         for line in text.splitlines():
             if line.startswith("CAPTURED "):
                 return True, line[len("CAPTURED "):].strip()
         return False, (detail or text).strip()[:300] or "截屏失败（没有输出）"
+
+    async def _list_windows(self) -> List[str]:
+        """Full window titles from -List.
+
+        -List prints `pid<TAB>title` and never emits a CAPTURED line, so it must
+        NOT go through _run_capture's CAPTURED contract (that always returned
+        ok=False, which is why /截图 <序号> always said "没有第 N 个窗口").
+        Parse raw stdout, untruncated.
+        """
+        _ran, text, _detail = await self._capture_run(["-List"])
+        titles: List[str] = []
+        for raw in text.splitlines():
+            parts = raw.split("\t")
+            if len(parts) >= 2 and parts[1].strip():
+                titles.append(parts[1].strip())
+        return titles
 
     async def capture_shot(self, target: str) -> Tuple[bool, str]:
         """Capture the screen (or a window matching `target`) into shots/."""
@@ -1543,17 +1557,7 @@ class DSHBot(Client):
 
     async def _window_title_by_index(self, index: int) -> Optional[str]:
         """Full title of the index-th visible window (1-based), as listed by -List."""
-        ok, listing = await self._run_capture(["-List"])
-        if not ok:
-            return None
-        titles = []
-        for raw in listing.splitlines():
-            parts = raw.split("\t")
-            if len(parts) < 2:
-                continue
-            title = parts[1].strip()
-            if title:
-                titles.append(title)
+        titles = await self._list_windows()
         if index < 1 or index > len(titles):
             return None
         return titles[index - 1]

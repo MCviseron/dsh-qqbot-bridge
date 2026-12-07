@@ -19,6 +19,17 @@
 
 - （暂无）
 
+## [0.5.3] - 2026-12-07
+
+### 修复
+
+- **`/截图 <序号>` 必现失败（"没有第 N 个窗口"）**：根因是列表与截图共用了一个错误的成功契约。`window-capture.ps1 -List` 只输出 `pid<TAB>标题`、**从不打印 `CAPTURED`**，而 `_run_capture()` 只在解析到 `CAPTURED ` 行时才返回 `ok=True`（`bot/main.py`），于是 `_window_title_by_index()` 里的 `if not ok: return None` 恒成立 → 任何数字序号都被判"不存在"。关键词/全屏/前台走独立分支不受影响（与实测一致）。该缺陷自 2026-11-21 的 `78661c2` 引入，**与 0.5.2 的流式改动无关**。
+- **修法**：拆出 `_capture_run()`（返回原始完整 stdout，不截断）与 `_list_windows()`（按 `pid<TAB>标题` 解析、不走 `CAPTURED` 契约）；`/窗口` 与 `_window_title_by_index()` 改用它；`_run_capture()` 保留截图的 `CAPTURED` 契约。顺带修掉列表被 `[:300]` 静默截断的潜伏坑（窗口多/标题长时列表会缺行）。
+
+### 测试
+
+- 新增 `bot/test_capture_index.py`（9 项）：列表返回全部完整标题、序号 2 解析到完整标题、越界(0/12/-1)返回 None、超长列表(>300 字符)不截断、`capture_shot("2")` 以完整标题走 `-Title`。
+
 ## [0.5.2] - 2026-12-07
 
 ### 修复
