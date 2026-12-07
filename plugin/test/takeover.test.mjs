@@ -116,6 +116,34 @@ const questionResult = await questionPromise
 check(questionResult?.answers?.[0]?.selected?.[0] === 'B', 'question answer maps back to the option label')
 check(typeof questionResult?.answers?.[0]?.id === 'string' && questionResult.answers[0].id !== '', 'answer carries the question id (契约要求 id，不是 questionIndex)')
 
+
+// 「其他」自定义答案：直接发消息过来，custom 填内容、selected 留空
+const postedBefore = posted.length
+globalThis.fetch = async (input, init) => {
+  const target = String(input)
+  if (target.includes(':39062/api/question')) {
+    posted.push(JSON.parse(String(init?.body ?? '{}')))
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  return realFetch(input, init)
+}
+const customQuestionPromise = questionHandler(
+  { agent: { id: 'unmapped-agent-9' }, questions: [{ question: '选哪个', options: [{ label: 'A' }, { label: 'B' }] }] },
+  async () => ({ answers: [] }),
+)
+await delay(120)
+globalThis.fetch = realFetch
+check(posted.length === postedBefore + 1, 'second question is posted')
+const customAnswer = await fetch(url + '/answer', {
+  method: 'POST',
+  headers: auth,
+  body: JSON.stringify({ id: posted[posted.length - 1].id, custom: '我要第三个' }),
+}).then(r => r.json())
+check(customAnswer?.ok === true, 'bridge accepts the custom answer')
+const customResult = await customQuestionPromise
+check(customResult?.answers?.[0]?.custom === '我要第三个', 'custom text is carried through')
+check(Array.isArray(customResult?.answers?.[0]?.selected) && customResult.answers[0].selected.length === 0, 'custom answer leaves selected empty')
+
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' failure(s)')
   process.exit(1)

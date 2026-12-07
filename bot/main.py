@@ -722,6 +722,7 @@ class DSHBot(Client):
         self._role_probe_failed_at = 0.0
         self._seen_ids: Dict[str, float] = {}
         self._submitted_at: Dict[str, float] = {}
+        self._pending_questions: Dict[str, str] = {}  # question_id -> 投递会话，待答的提问
         self._urgent_tasks: set = set()
         self._inflight: Dict[str, int] = {}
         self._inflight_at: Dict[str, float] = {}
@@ -2821,6 +2822,9 @@ class DSHBot(Client):
                             )
                             self._bump("questions")
                             self._timeline("question", question_id[:8])
+                            # 记录待答提问：该会话里后续发来的文本会被当成「其他」自定义答案
+                            self._pending_questions = {k: v for k, v in self._pending_questions.items() if v != deliver_to}
+                            self._pending_questions[question_id] = deliver_to
                             await self.send_text(deliver_to, body, keyboard=question_keyboard(question_id, options))
                             log.info("question %s delivered to %s", short_id(question_id), conv_key)
                         path.unlink(missing_ok=True)
@@ -4006,6 +4010,21 @@ class DSHBot(Client):
 
         text = clean_content(message.content)
         self._pool_incoming(message, "c2c", user_openid, conv_key, f"用户{short_id(user_openid)}")
+        # 提问待答时，这个会话里发来的文本就是「其他」自定义答案，不再走普通对话
+        pending_qid = next((qid for qid, conv in self._pending_questions.items() if conv == conv_key), None)
+        if pending_qid is not None and text.strip():
+            try:
+                result = await self.bridge.answer_question_custom(pending_qid, text)
+                if result.get("ok"):
+                    self._pending_questions.pop(pending_qid, None)
+                    self._bump("questions_answered")
+                    await self.send_text(conv_key, "已作为「其他」提交：" + text)
+                    log.info("question %s answered with custom text", short_id(pending_qid))
+                    return
+                self._pending_questions.pop(pending_qid, None)  # 已失效，清掉后走普通流程
+            except Exception as error:  # noqa: BLE001
+                log.warning("custom answer delivery failed: %s", error)
+                self._pending_questions.pop(pending_qid, None)
         lowered = text.lower()
         decision, approval_id = parse_decision(text)
         if decision is not None:
@@ -4147,6 +4166,7 @@ class DSHBot(Client):
             try:
                 self._bump("questions_answered")
                 await self.bridge.answer_question(question_id, int(raw_index))
+                self._pending_questions.pop(question_id, None)
                 log.info("question %s answered with option %s", short_id(question_id), raw_index)
             except Exception as error:  # noqa: BLE001 - the question may have expired
                 log.warning("answer delivery failed: %s", error)

@@ -123,6 +123,10 @@ class BridgeClient:
         """Deliver a picked option back to the plugin's pending user-questions/request."""
         return await self._request("POST", "/answer", payload={"id": question_id, "index": int(index)})
 
+    async def answer_question_custom(self, question_id: str, text: str) -> Dict[str, Any]:
+        """Deliver a typed "other" answer back to the plugin's pending user-questions/request."""
+        return await self._request("POST", "/answer", payload={"id": question_id, "custom": text})
+
     async def commands(self, conv_key: str) -> Dict[str, Any]:
         """List the DSH slash commands available to this conversation's session."""
         return await self._request("POST", "/commands", payload={"convKey": conv_key})

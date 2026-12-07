@@ -377,12 +377,18 @@ export function apply(ctx, rawConfig) {
         questionPending.set(id, {
           deadline,
           resolve: (answer) => {
-            const index = Number(answer?.index)
-            const picked = labels[index]
             questionPending.delete(id)
             // 契约：UserQuestionResult = { answers: [{ id, selected: string[], custom? }] }
             // 用 questionIndex / 缺 id 会变成"不是合法 JSON 形状"，宿主直接判失败。
             const questionId = String(first.id ?? first.questionId ?? '') || '0'
+            // 「其他」：用户直接发消息过来，custom 填消息内容，selected 留空
+            const custom = typeof answer?.custom === 'string' ? answer.custom.trim() : ''
+            if (custom !== '') {
+              resolve({ answers: [{ id: questionId, selected: [], custom }] })
+              return
+            }
+            const index = Number(answer?.index)
+            const picked = labels[index]
             resolve({ answers: [{ id: questionId, selected: picked === undefined ? [] : [picked] }] })
           },
         })
