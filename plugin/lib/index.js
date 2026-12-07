@@ -342,7 +342,7 @@ export function apply(ctx, rawConfig) {
     void refreshMap()
     // 官方契约：waterfall answerer 要 { global: true, prepend: true }，
     // 回调返回 Promise<UserQuestionResult>；不是 QQ 会话就 return next()。
-    return ctx.on('user-questions/request', (request, next) => {
+    return ctx.on('user-questions/request', async (request, next) => {
       const agentId = String(request?.agent?.id ?? "")
       // store.convOf 是持久化的反查（sessionId → convKey），插件重启也不会丢
       let convKey = sessionToConv.get(agentId) ?? store.convOf(agentId)
@@ -360,7 +360,7 @@ export function apply(ctx, rawConfig) {
           log('question takeover skipped: no owner c2c bound yet')
           return next()
         }
-        convKey = 'gui:' + (agentId.replace(/^session-/, '').slice(0, 6) || 'unknown')
+        convKey = await sourceLabel(agentId)
       }
       const id = randomUUID()
       const labels = options.map((item) => String(item.label ?? item))
@@ -527,6 +527,33 @@ export function apply(ctx, rawConfig) {
 
   const markPull = () => { lastPullAt = Date.now() }
   const botIsListening = () => lastPullAt !== 0 && Date.now() - lastPullAt < 45000
+
+  // 审批/提问卡片上的来源：优先用 DSH 会话标题（人读得懂），取不到再回落短 id。
+  let sessionTitles = { at: 0, map: new Map() }
+  const sessionTitleOf = async (sessionId) => {
+    const key = String(sessionId || '')
+    if (key === '') return ''
+    if (Date.now() - sessionTitles.at > 30000) {
+      try {
+        const listed = await listSessions()
+        const map = new Map()
+        for (const row of Array.isArray(listed?.sessions) ? listed.sessions : []) {
+          if (row?.id) map.set(String(row.id), String(row.title || ''))
+        }
+        sessionTitles = { at: Date.now(), map }
+      } catch (error) {
+        sessionTitles = { at: Date.now(), map: sessionTitles.map }
+      }
+    }
+    const title = String(sessionTitles.map.get(key) || '').trim()
+    return title === '' ? '' : title.slice(0, 24)
+  }
+  const sourceLabel = async (sessionId) => {
+    const title = await sessionTitleOf(sessionId)
+    if (title !== '') return title
+    return 'gui:' + (String(sessionId || '').replace(/^session-/, '').slice(0, 6) || 'unknown')
+  }
+
   bridge.setOnPull(markPull)
 
   // 插件自己的开关（接管所有会话 / 提问通道 / 审批超时）存在 <dataDir>/settings.json，
@@ -1185,8 +1212,8 @@ export function apply(ctx, rawConfig) {
         log('takeover skipped: no owner c2c bound yet')
         return next()
       }
-      // 会话 id 形如 session-<uuid>，"session-" 前缀没有信息量，去掉再截短
-      label = 'gui:' + (sessionId.replace(/^session-/, '').slice(0, 6) || 'unknown')
+      // 来源用会话标题（人读得懂），取不到才回落短 id
+      label = await sourceLabel(sessionId)
     }
     if (!botIsListening()) {
       // Nobody is polling the bridge: never swallow the approval, let the GUI ask.
