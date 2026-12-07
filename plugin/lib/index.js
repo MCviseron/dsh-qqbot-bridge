@@ -360,7 +360,7 @@ export function apply(ctx, rawConfig) {
           log('question takeover skipped: no owner c2c bound yet')
           return next()
         }
-        convKey = `gui:${agentId.slice(0, 8) || 'unknown'}`
+        convKey = 'gui:' + (agentId.replace(/^session-/, '').slice(0, 6) || 'unknown')
       }
       const id = randomUUID()
       const labels = options.map((item) => String(item.label ?? item))
@@ -1182,7 +1182,8 @@ export function apply(ctx, rawConfig) {
         log('takeover skipped: no owner c2c bound yet')
         return next()
       }
-      label = `gui:${sessionId.slice(0, 8) || 'unknown'}`
+      // 会话 id 形如 session-<uuid>，"session-" 前缀没有信息量，去掉再截短
+      label = 'gui:' + (sessionId.replace(/^session-/, '').slice(0, 6) || 'unknown')
     }
     if (!botIsListening()) {
       // Nobody is polling the bridge: never swallow the approval, let the GUI ask.
