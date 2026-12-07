@@ -442,6 +442,25 @@ def command_keyboard() -> Dict[str, Any]:
     return {"content": {"rows": rows}}
 
 
+def card_block(title: str, quotes: List[str], options: Optional[List[str]] = None, footer: str = "") -> str:
+    """QQ 卡片统一排版：粗体标题 + 引用块 + 编号选项 + 底部提示。
+
+    机器人发的是「文本 + 按钮键盘」，不是真卡片，能用的 markdown 有限：
+    粗体、引用、编号列表可靠；标题语法(##)和代码块(```)在部分客户端不渲染，不用。
+    """
+    lines = [f"**{title}**", ""]
+    for item in quotes:
+        text = str(item or "").strip()
+        if text:
+            lines.append("> " + text)
+    if options:
+        lines.append("")
+        lines.extend(f"{index + 1}. {str(label)}" for index, label in enumerate(options))
+    if footer.strip():
+        lines.append("")
+        lines.append(footer.strip())
+    return chr(10).join(lines)
+
 def question_keyboard(question_id: str, options: list) -> Dict[str, Any]:
     """One button per option; clicking answers the pending dsh question.
 
@@ -2782,8 +2801,12 @@ class DSHBot(Client):
                         text = str(payload.get("question") or "")
                         options = [str(item) for item in (payload.get("options") or [])]
                         if deliver_to and question_id and options:
-                            body = "**需要你确认**" + chr(10) + chr(10) + text + chr(10) + chr(10)
-                            body += chr(10).join(f"{i + 1}. {label}" for i, label in enumerate(options))
+                            body = card_block(
+                                "需要你确认",
+                                [text, "来源：" + self.conv_label(payload.get("convKey") or deliver_to)],
+                                options,
+                                "点下面的按钮，或直接回复序号。",
+                            )
                             self._bump("questions")
                             self._timeline("question", question_id[:8])
                             await self.send_text(deliver_to, body, keyboard=question_keyboard(question_id, options))
@@ -3147,14 +3170,18 @@ class DSHBot(Client):
         arguments = str(event.get("argumentPreview") or "").strip()
         self.pending_approvals[approval_id] = event
         self._cancel_ack(str(event.get("convKey") or ""))
-        body = ["**⚠️ DSH 需要你授权一次操作**", "", f"> 工具：\u0060{tool_name}\u0060"]
+        quotes = [f"工具：\u0060{tool_name}\u0060"]
         if arguments:
-            body.append(f"> 参数：\u0060{arguments}\u0060")
+            quotes.append(f"参数：\u0060{arguments}\u0060")
         if reason:
-            body.append(f"> 理由：{reason}")
-        body.append(f"> 来源：{self.conv_label(str(event.get('convKey') or ''))}")
-        body.append("")
-        body.append("点下面的 **允许 / 拒绝** 按钮，或直接回复「允许」/「拒绝」；超时按拒绝。")
+            quotes.append(f"理由：{reason}")
+        quotes.append("来源：" + self.conv_label(str(event.get('convKey') or '')))
+        body = [card_block(
+            "⚠️ 需要你授权一次操作",
+            quotes,
+            None,
+            "点下面的 **允许 / 拒绝** 按钮，或直接回复「允许」/「拒绝」；超时按拒绝。",
+        )]
         self._bump("approvals")
         log.info("delivering approval %s (%s) to %s", approval_id[:8], tool_name, target_key)
         await self.send_text(target_key, "\n".join(body), keyboard=approval_keyboard(approval_id))
