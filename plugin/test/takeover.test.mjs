@@ -114,6 +114,7 @@ const answeredQuestion = await fetch(url + '/answer', {
 check(answeredQuestion?.ok === true, 'bridge accepts the question answer')
 const questionResult = await questionPromise
 check(questionResult?.answers?.[0]?.selected?.[0] === 'B', 'question answer maps back to the option label')
+check(typeof questionResult?.answers?.[0]?.id === 'string' && questionResult.answers[0].id !== '', 'answer carries the question id (契约要求 id，不是 questionIndex)')
 
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' failure(s)')

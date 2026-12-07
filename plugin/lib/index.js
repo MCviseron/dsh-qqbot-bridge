@@ -380,7 +380,10 @@ export function apply(ctx, rawConfig) {
             const index = Number(answer?.index)
             const picked = labels[index]
             questionPending.delete(id)
-            resolve({ answers: [{ questionIndex: 0, selected: picked === undefined ? [] : [picked] }] })
+            // 契约：UserQuestionResult = { answers: [{ id, selected: string[], custom? }] }
+            // 用 questionIndex / 缺 id 会变成"不是合法 JSON 形状"，宿主直接判失败。
+            const questionId = String(first.id ?? first.questionId ?? '') || '0'
+            resolve({ answers: [{ id: questionId, selected: picked === undefined ? [] : [picked] }] })
           },
         })
         const signal = request?.signal

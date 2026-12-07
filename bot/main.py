@@ -2768,8 +2768,11 @@ class DSHBot(Client):
                             path.unlink(missing_ok=True)
                             continue
                         conv_key = str(payload.get("convKey") or "")
-                        # 未映射会话（gui:xxx）没有真实会话，投递目标由 payload 单独给
+                        # 未映射会话（gui:xxx）没有真实会话：优先用 payload 给的 target，
+                        # 其次回落到主人私聊（老插件不带 target 时也能弹卡片）
                         deliver_to = str(payload.get("target") or "") or conv_key
+                        if deliver_to.startswith("gui:"):
+                            deliver_to = self._owner_conv() or deliver_to
                         question_id = str(payload.get("id") or "")
                         text = str(payload.get("question") or "")
                         options = [str(item) for item in (payload.get("options") or [])]
