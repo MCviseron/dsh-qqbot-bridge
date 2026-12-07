@@ -529,36 +529,34 @@ export function apply(ctx, rawConfig) {
   const botIsListening = () => lastPullAt !== 0 && Date.now() - lastPullAt < 45000
 
   // 审批/提问卡片上的来源：优先用 DSH 会话标题（人读得懂），取不到再回落短 id。
-  let sessionTitles = { at: 0, map: new Map() }
+  // 审批/提问卡片上的来源：官方服务 ctx.sessionTitle.get(session) 返回会话标题快照
+  // （{ title, seq, ... }）；取不到再回落短 id。
   const titleMissLogged = new Set()
-  const sessionTitleOf = async (sessionId) => {
+  const titleOf = (sessionId) => {
     const key = String(sessionId || '')
     if (key === '') return ''
-    if (Date.now() - sessionTitles.at > 30000) {
+    let service
+    let store
+    try { service = typeof ctx.get === 'function' ? ctx.get('sessionTitle') : undefined } catch (error) { service = undefined }
+    try { store = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined } catch (error) { store = undefined }
+    const session = store && typeof store.get === 'function' ? store.get(key) : undefined
+    if (service !== undefined && session !== undefined && typeof service.get === 'function') {
       try {
-        const listed = await listSessions()
-        const map = new Map()
-        for (const row of Array.isArray(listed?.sessions) ? listed.sessions : []) {
-          if (row?.id) map.set(String(row.id), String(row.title || ''))
-        }
-        sessionTitles = { at: Date.now(), map }
+        const snapshot = service.get(session)
+        const title = String(snapshot?.title ?? snapshot?.value ?? '').trim()
+        if (title !== '') return title.slice(0, 24)
       } catch (error) {
-        sessionTitles = { at: Date.now(), map: sessionTitles.map }
+        // 服务在、这一条没标题：走回落
       }
     }
-    const title = String(sessionTitles.map.get(key) || '').trim()
-    if (title === '') {
-      // 每个会话只提示一次，别每条审批都刷日志
-      if (!titleMissLogged.has(key)) {
-        titleMissLogged.add(key)
-        log(`session title unavailable (host lists ${sessionTitles.map.size} titled sessions): falling back to short id`)
-      }
-      return ''
+    if (!titleMissLogged.has(key)) {
+      titleMissLogged.add(key)
+      log('session title unavailable for ' + key.slice(0, 12) + ' (sessions=' + (session !== undefined) + ', sessionTitle=' + (service !== undefined) + ')')
     }
-    return title.slice(0, 24)
+    return ''
   }
   const sourceLabel = async (sessionId) => {
-    const title = await sessionTitleOf(sessionId)
+    const title = titleOf(sessionId)
     if (title !== '') return title
     return 'gui:' + (String(sessionId || '').replace(/^session-/, '').slice(0, 6) || 'unknown')
   }
