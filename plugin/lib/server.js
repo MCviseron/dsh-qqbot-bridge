@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 
 const MAX_BODY_BYTES = 1 << 20
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
-const ROUTES = new Set(['health', 'status', 'pull', 'inbound', 'approval', 'reset', 'switch', 'sessions', 'judge', 'permission', 'rebind', 'commands', 'command', 'answer', 'install'])
+const ROUTES = new Set(['health', 'status', 'pull', 'inbound', 'approval', 'reset', 'switch', 'sessions', 'judge', 'permission', 'rebind', 'commands', 'settings', 'command', 'answer', 'install'])
 
 /** Write one JSON response. */
 function respond(res, status, value) {
@@ -18,7 +18,7 @@ function respond(res, status, value) {
     'cache-control': 'no-store',
     // 设置面板跑在 DSH GUI 的源上，跨源读回执需要这几个头
     'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'content-type,x-bridge-token,x-qqbridge-install',
+    'access-control-allow-headers': 'content-type,x-bridge-token,x-qqbridge-install,x-qqbridge-settings',
     'access-control-allow-methods': 'GET,POST,OPTIONS',
   })
   res.end(body)
@@ -148,7 +148,9 @@ export class HttpBridge {
     // install 由设置面板直接调用：需要自定义请求头（浏览器会先发预检），
     // 但不带 bridge token —— 端口本身只监听回环，且它只做"本地建环境"这一件事
     const installCall = path === 'install' && req.headers['x-qqbridge-install'] === '1'
-    if (!installCall && this.token !== '' && req.headers['x-bridge-token'] !== this.token) {
+    // settings 由设置面板直接调用：只读写插件自己的开关，不碰机器人进程
+    const settingsCall = path === 'settings' && req.headers['x-qqbridge-settings'] === '1'
+    if (!installCall && !settingsCall && this.token !== '' && req.headers['x-bridge-token'] !== this.token) {
       respond(res, 401, { ok: false, error: 'bad token' })
       return
     }

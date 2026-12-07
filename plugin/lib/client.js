@@ -231,11 +231,46 @@ window.__ModuleLoader__.load({
         return await response.json()
       }, [])
 
+      // 插件自己的开关（接管所有会话 / 提问通道 / 审批超时）走宿主 39061 的 /settings，
+      // 而不是机器人面板：这些键不在 bot 的 config.json 里，写过去只会得到 unknown。
+      const bridgeSettings = async function (body) {
+        const response = await fetch(BRIDGE + "/settings", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-qqbridge-settings": "1" },
+          body: JSON.stringify(body),
+        })
+        return await response.json()
+      }
+      const [pluginSettings, setPluginSettings] = React.useState(null)
+      const [settingsNote, setSettingsNote] = React.useState("")
+      const savePluginSetting = async function (key, next) {
+        const optimistic = Object.assign({}, pluginSettings || {}, { [key]: next })
+        setPluginSettings(optimistic)
+        try {
+          const result = await bridgeSettings({ action: "write", patch: { [key]: next } })
+          if (result && result.ok === true) { setPluginSettings(result.settings); setSettingsNote("") }
+          else { setSettingsNote("保存失败：" + ((result && result.error) || "未知错误")) }
+        } catch (error) {
+          setSettingsNote("连不上宿主插件（39061），确认插件已加载")
+        }
+      }
+      const pluginValue = function (key) {
+        if (pluginSettings !== null && pluginSettings[key] !== undefined) return pluginSettings[key]
+        return FALLBACK[key]
+      }
       const load = React.useCallback(async function () {
         try { setState(await call("/api/state")) } catch (error) { setState({ offline: true }) }
       }, [call])
 
       React.useEffect(function () { load() }, [load])
+      React.useEffect(function () {
+        void (async function () {
+          try {
+            const result = await bridgeSettings({ action: "read" })
+            if (result && result.ok === true) setPluginSettings(result.settings)
+          } catch (error) { setSettingsNote("读取插件开关失败（39061 未就绪）") }
+        })()
+      }, [])
 
       // 装环境的状态轮询必须和其它 hook 一样在提前 return 之前声明，否则 hook 数量会变
       const installCall = async function (body) {
@@ -996,16 +1031,18 @@ window.__ModuleLoader__.load({
               }))
           }),
           h("div", { style: T.sectionTitle }, "审批与提问"),
-          h(Row, { key: "takeover", title: "接管所有会话的审批与提问", hint: "关（默认）= 只接管 QQ 会话，其它会话回落 GUI；开 = GUI 会话与子代理的审批也投到你的私聊" },
-            h(Switch, { checked: !!value("takeoverAllSessions"), label: "接管所有会话", disabled: busy, onChange: function (next) { setValue("takeoverAllSessions", next) } })),
+          h(Row, { key: "takeover", title: "接管所有会话的审批与提问", hint: "关（默认）= 只接管 QQ 会话，其它会话回落 GUI；开 = GUI 会话与子代理的审批也投到你的私聊。改完立即生效，不需要点保存" },
+            h(Switch, { checked: !!pluginValue("takeoverAllSessions"), label: "接管所有会话", onChange: function (next) { void savePluginSetting("takeoverAllSessions", next) } })),
           h(Row, { key: "question-channel", title: "提问也走 QQ（实验）", hint: "DSH 的提问是瀑布事件；曾导致宿主崩溃，默认关，先用 QQ 会话验证" },
-            h(Switch, { checked: !!value("questionChannel"), label: "提问走 QQ", disabled: busy, onChange: function (next) { setValue("questionChannel", next) } })),
+            h(Switch, { checked: !!pluginValue("questionChannel"), label: "提问走 QQ", onChange: function (next) { void savePluginSetting("questionChannel", next) } })),
           h(Row, { key: "approval-timeout", title: "审批/提问超时（毫秒，超时按拒绝处理）" },
             h("input", {
               type: "number", min: 10000, max: 900000, step: 5000, style: T.input,
-              value: value("approvalTimeoutMs") === undefined ? "" : value("approvalTimeoutMs"),
-              onChange: function (event) { setValue("approvalTimeoutMs", Number(event.target.value)) },
+              value: pluginValue("approvalTimeoutMs") === undefined ? "" : pluginValue("approvalTimeoutMs"),
+              onBlur: function (event) { void savePluginSetting("approvalTimeoutMs", Number(event.target.value)) },
+              onChange: function (event) { const copy = Object.assign({}, pluginSettings || {}); copy.approvalTimeoutMs = Number(event.target.value); setPluginSettings(copy) },
             })),
+          settingsNote ? h("div", { style: T.hint }, settingsNote) : null,
           h("div", { style: T.sectionTitle }, "表情包（正文发完再补一张；本地按情绪挑图）"),
           h(Row, { key: "sticker-auto", title: "自动配表情", hint: "这一轮已经发过图或文件就不补" },
             h(Switch, { checked: !!value("sticker_auto"), label: "自动配表情", disabled: busy, onChange: function (next) { setValue("sticker_auto", next) } })),

@@ -68,6 +68,39 @@ for (let attempt = 0; attempt < 40; attempt += 1) {
 check(health?.ok === true, 'health answers')
 check(health?.service === 'ready', 'sessionController reported ready')
 
+// 插件自己的开关：/settings 走自定义头免 token，读写都要落盘（不能写进机器人配置）
+const settingsRead = await get('/settings', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-qqbridge-settings': '1' },
+  body: JSON.stringify({ action: 'read' }),
+})
+const settingsReadBody = await settingsRead.json()
+check(settingsRead.status === 200, 'settings read answers 200')
+check(typeof settingsReadBody.settings?.takeoverAllSessions === 'boolean', 'settings exposes takeoverAllSessions')
+
+const settingsWrite = await get('/settings', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-qqbridge-settings': '1' },
+  body: JSON.stringify({ action: 'write', patch: { takeoverAllSessions: true, approvalTimeoutMs: 20000 } }),
+})
+const settingsWriteBody = await settingsWrite.json()
+check(settingsWriteBody.settings?.takeoverAllSessions === true, 'settings write flips takeoverAllSessions')
+check(settingsWriteBody.settings?.approvalTimeoutMs === 20000, 'settings write accepts approvalTimeoutMs')
+
+const settingsAgain = await get('/settings', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-qqbridge-settings': '1' },
+  body: JSON.stringify({ action: 'read' }),
+}).then(r => r.json())
+check(settingsAgain.settings?.takeoverAllSessions === true, 'settings persist across reads')
+
+// 写完立刻复原：后面还有"外部会话不接管"的断言，不能带着接管开关跑
+await get('/settings', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-qqbridge-settings': '1' },
+  body: JSON.stringify({ action: 'write', patch: { takeoverAllSessions: false, approvalTimeoutMs: 5000 } }),
+}).then(r => r.json())
+
 // 设置页的「下载 / 配置机器人」轮询：走自定义头免 token，回执必须是 200 + ok:true
 const installResponse = await get('/install', {
   method: 'POST',

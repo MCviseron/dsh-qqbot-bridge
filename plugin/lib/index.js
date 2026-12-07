@@ -525,6 +525,59 @@ export function apply(ctx, rawConfig) {
   const botIsListening = () => lastPullAt !== 0 && Date.now() - lastPullAt < 45000
   bridge.setOnPull(markPull)
 
+  // 插件自己的开关（接管所有会话 / 提问通道 / 审批超时）存在 <dataDir>/settings.json，
+  // 面板经 /settings 读写。它们不属于机器人配置：写进 bot/config.json 只会得到 unknown，不会生效。
+  const SETTINGS_KEYS = new Set(['takeoverAllSessions', 'questionChannel', 'approvalTimeoutMs'])
+  const settingsFile = () => join(config.dataDir, 'settings.json')
+  const readSettingsFromDisk = async () => {
+    try {
+      const fs = await import('node:fs/promises')
+      const saved = JSON.parse(await fs.readFile(settingsFile(), 'utf8'))
+      const out = {}
+      for (const [key, value] of Object.entries(saved || {})) {
+        if (!SETTINGS_KEYS.has(key)) continue
+        if (key === 'approvalTimeoutMs') {
+          const number = Number(value)
+          if (Number.isFinite(number) && number >= 10000) out[key] = number
+        } else if (typeof value === 'boolean') {
+          out[key] = value
+        }
+      }
+      return out
+    } catch (error) {
+      return {}
+    }
+  }
+  const currentSettings = () => {
+    const out = {}
+    for (const key of SETTINGS_KEYS) out[key] = config[key]
+    return out
+  }
+  const saveSettings = async (patch) => {
+    const fs = await import('node:fs/promises')
+    const merged = Object.assign(currentSettings(), await readSettingsFromDisk())
+    for (const [key, value] of Object.entries(patch && typeof patch === 'object' ? patch : {})) {
+      if (!SETTINGS_KEYS.has(key)) continue
+      if (key === 'approvalTimeoutMs') {
+        const number = Number(value)
+        if (!Number.isFinite(number) || number < 10000) continue
+        merged[key] = Math.round(number)
+      } else if (typeof value === 'boolean') {
+        merged[key] = value
+      }
+    }
+    await fs.mkdir(config.dataDir, { recursive: true })
+    await fs.writeFile(settingsFile(), JSON.stringify(merged, null, 2), 'utf8')
+    for (const [key, value] of Object.entries(merged)) config[key] = value
+    log(`plugin settings saved: ${JSON.stringify(merged)}`)
+    return merged
+  }
+  void (async () => {
+    const saved = await readSettingsFromDisk()
+    for (const [key, value] of Object.entries(saved)) config[key] = value
+    if (Object.keys(saved).length > 0) log(`plugin settings loaded: ${JSON.stringify(saved)}`)
+  })()
+
   bridge.setHandlers({
     health: () => ({
       ok: true,
@@ -908,6 +961,14 @@ export function apply(ctx, rawConfig) {
         note: noteSource.trim().split('\n').map(line => line.trim()).filter(line => line !== '').join(' ').slice(0, 200),
         raw: answer.slice(0, 200),
       }
+    },
+    settings: async (body) => {
+      const action = String(body?.action || 'read')
+      if (action === 'write') {
+        const merged = await saveSettings(body?.patch)
+        return { ok: true, settings: merged }
+      }
+      return { ok: true, settings: Object.assign(currentSettings(), await readSettingsFromDisk()) }
     },
     approval: async (body) => {
       const approvalId = typeof body?.approvalId === 'string' ? body.approvalId : ''
