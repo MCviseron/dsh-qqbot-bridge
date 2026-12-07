@@ -530,6 +530,7 @@ export function apply(ctx, rawConfig) {
 
   // 审批/提问卡片上的来源：优先用 DSH 会话标题（人读得懂），取不到再回落短 id。
   let sessionTitles = { at: 0, map: new Map() }
+  const titleMissLogged = new Set()
   const sessionTitleOf = async (sessionId) => {
     const key = String(sessionId || '')
     if (key === '') return ''
@@ -547,7 +548,11 @@ export function apply(ctx, rawConfig) {
     }
     const title = String(sessionTitles.map.get(key) || '').trim()
     if (title === '') {
-      log(`session title missing: id=${key.slice(0, 12)} known=${sessionTitles.map.size}`)
+      // 每个会话只提示一次，别每条审批都刷日志
+      if (!titleMissLogged.has(key)) {
+        titleMissLogged.add(key)
+        log(`session title unavailable (host lists ${sessionTitles.map.size} titled sessions): falling back to short id`)
+      }
       return ''
     }
     return title.slice(0, 24)
