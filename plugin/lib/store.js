@@ -54,6 +54,17 @@ export class ConversationStore {
     return this.#data.approvalTargets[convKey]
   }
 
+  /** 主人私聊：优先 approvalTargets 里登记的 c2c，其次任何已绑定的 c2c 会话。 */
+  ownerC2c() {
+    for (const value of Object.values(this.#data.approvalTargets)) {
+      if (typeof value === 'string' && value.startsWith('c2c:')) return value
+    }
+    for (const key of Object.keys(this.#data.conversations)) {
+      if (key.startsWith('c2c:')) return key
+    }
+    return undefined
+  }
+
   /** Number of bound conversations, for /status. */
   size() {
     return Object.keys(this.#data.conversations).length

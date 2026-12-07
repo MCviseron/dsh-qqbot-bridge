@@ -367,8 +367,8 @@ window.__ModuleLoader__.load({
       // 新加的键在旧机器人进程里不存在（config 是运行中的进程吐出来的），
       // 没有兜底就会显示成"开关关闭 + 输入框空白"，看起来像坏了。
       const FALLBACK = {
-        sticker_auto: true, sticker_probability: 1, sticker_min_gap: 1, sticker_recent: 5, sticker_blacklist: "",
-        sticker_placeholder: undefined,
+        sticker_auto: true, sticker_probability: 0.35, sticker_min_gap: 2, sticker_recent: 5, sticker_blacklist: "",
+        takeoverAllSessions: false, questionChannel: false, approvalTimeoutMs: 150000,
       }
       const value = function (key) {
         if (key in draft) return draft[key]
@@ -995,6 +995,17 @@ window.__ModuleLoader__.load({
                 onChange: function (event) { setValue(item[0], event.target.value) },
               }))
           }),
+          h("div", { style: T.sectionTitle }, "审批与提问"),
+          h(Row, { key: "takeover", title: "接管所有会话的审批与提问", hint: "关（默认）= 只接管 QQ 会话，其它会话回落 GUI；开 = GUI 会话与子代理的审批也投到你的私聊" },
+            h(Switch, { checked: !!value("takeoverAllSessions"), label: "接管所有会话", disabled: busy, onChange: function (next) { setValue("takeoverAllSessions", next) } })),
+          h(Row, { key: "question-channel", title: "提问也走 QQ（实验）", hint: "DSH 的提问是瀑布事件；曾导致宿主崩溃，默认关，先用 QQ 会话验证" },
+            h(Switch, { checked: !!value("questionChannel"), label: "提问走 QQ", disabled: busy, onChange: function (next) { setValue("questionChannel", next) } })),
+          h(Row, { key: "approval-timeout", title: "审批/提问超时（毫秒，超时按拒绝处理）" },
+            h("input", {
+              type: "number", min: 10000, max: 900000, step: 5000, style: T.input,
+              value: value("approvalTimeoutMs") === undefined ? "" : value("approvalTimeoutMs"),
+              onChange: function (event) { setValue("approvalTimeoutMs", Number(event.target.value)) },
+            })),
           h("div", { style: T.sectionTitle }, "表情包（正文发完再补一张；本地按情绪挑图）"),
           h(Row, { key: "sticker-auto", title: "自动配表情", hint: "这一轮已经发过图或文件就不补" },
             h(Switch, { checked: !!value("sticker_auto"), label: "自动配表情", disabled: busy, onChange: function (next) { setValue("sticker_auto", next) } })),

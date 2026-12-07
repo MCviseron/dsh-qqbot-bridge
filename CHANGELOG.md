@@ -19,6 +19,18 @@
 
 - （暂无）
 
+## [0.5.0] - 待测试（本地，未推送）
+
+### 新增
+
+- **接管所有会话的审批（开关 `takeoverAllSessions`，默认 false）**：关着就是原来的逻辑——只有映射到 QQ 的会话才走机器人，其它会话 `next()` 交回 GUI；开着时未映射会话（GUI 会话、子代理）的审批也投到**主人私聊**，条目上带来源标签 `gui:<session 前 8 位>`，超时沿用 `approvalTimeoutMs` 并按拒绝处理。没有主人私聊（还没 `/绑定`）时记一行 `takeover skipped: no owner c2c bound yet` 并回落 GUI，绝不吞掉审批。
+- **提问通道吃同一个开关**：`questionChannel` 仍是独立开关（默认关，历史上有过崩宿主）；开启后范围与审批一致，未映射会话的提问同样投到主人私聊。
+- **面板新增「审批与提问」分区**（过滤与目录之后、表情包之前）：接管开关、提问走 QQ（实验）、审批/提问超时（毫秒）。`plugin/test/settings-ui.test.mjs` 把分区顺序与 FALLBACK 覆盖率一起纳入 CI 守卫。
+
+### 测试
+
+- 新增 `plugin/test/takeover.test.mjs`：未映射会话的审批在开关开启时投到 `c2c:owner`、`convKey` 为 `gui:<id>`、期间不调用 `next()`、回答后 `allowed-once` 回到 agent；已登记进 CI。
+
 ## [0.4.10] - 2026-12-06
 
 ### 修复

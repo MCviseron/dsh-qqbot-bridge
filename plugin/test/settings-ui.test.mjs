@@ -27,9 +27,18 @@ for (const key of ['sticker_auto', 'sticker_probability', 'sticker_min_gap', 'st
   check(fallback.includes(key), 'FALLBACK 覆盖 ' + key + '（旧机器人进程下也不会显示空白/关闭）')
 }
 
+check(!switches.includes('takeoverAllSessions'), 'SWITCHES 不含 takeoverAllSessions（接管开关必须在自己分区）')
+check(fallback.includes('takeoverAllSessions'), 'FALLBACK 覆盖 takeoverAllSessions')
+check(fallback.includes('questionChannel'), 'FALLBACK 覆盖 questionChannel')
+check(fallback.includes('approvalTimeoutMs'), 'FALLBACK 覆盖 approvalTimeoutMs')
+
+const filterAt = source.indexOf('过滤与目录')
+const takeoverAt = source.indexOf('审批与提问')
 const stickerAt = source.indexOf('表情包（正文发完再补一张')
 const saveAt = source.indexOf('"保存设置"')
 const logAt = source.indexOf('运行日志（最近 200 行）')
+check(takeoverAt > 0, '存在审批与提问分区')
+check(filterAt < takeoverAt && takeoverAt < stickerAt, '分区顺序：过滤与目录 → 审批与提问 → 表情包')
 check(stickerAt > 0, '存在表情包分区')
 check(stickerAt < saveAt, '表情包分区在保存按钮之前（用户指定）')
 check(saveAt < logAt, '运行日志排在保存按钮之后')

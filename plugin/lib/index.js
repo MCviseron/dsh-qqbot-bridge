@@ -28,6 +28,8 @@ export const DEFAULT_CONFIG = {
   cwd: '',
   statePath: '',
   approvalTimeoutMs: 150000,
+  // 关（默认）= 只接管 QQ 会话，其它会话的审批/提问回落 GUI；开 = 全部会话都投到主人私聊
+  takeoverAllSessions: false,
   approvalDefault: 'reject',
   contextLines: 30,
   argumentPreviewChars: 600,
@@ -342,12 +344,23 @@ export function apply(ctx, rawConfig) {
     return ctx.on('user-questions/request', (request, next) => {
       const agentId = String(request?.agent?.id ?? "")
       // store.convOf 是持久化的反查（sessionId → convKey），插件重启也不会丢
-      const convKey = sessionToConv.get(agentId) ?? store.convOf(agentId)
+      let convKey = sessionToConv.get(agentId) ?? store.convOf(agentId)
       log(`question request: agent=${agentId} conv=${convKey ?? '-'}`)
       const questions = Array.isArray(request?.questions) ? request.questions : []
       const first = questions[0]
       const options = Array.isArray(first?.options) ? first.options : []
-      if (convKey === undefined || first === undefined || options.length === 0) return next()
+      if (first === undefined || options.length === 0) return next()
+      // 未映射会话：只有开了"接管所有会话"才接，投到主人私聊
+      let target = convKey
+      if (convKey === undefined) {
+        if (config.takeoverAllSessions !== true) return next()
+        target = store.ownerC2c()
+        if (target === undefined) {
+          log('question takeover skipped: no owner c2c bound yet')
+          return next()
+        }
+        convKey = `gui:${agentId.slice(0, 8) || 'unknown'}`
+      }
       const id = randomUUID()
       const labels = options.map((item) => String(item.label ?? item))
       return new Promise((resolve, reject) => {
@@ -378,7 +391,7 @@ export function apply(ctx, rawConfig) {
             reject(error)
           })
         }
-        void askOnQq(convKey, id, String(first.question ?? ""), labels).catch((error) => {
+        void askOnQq(target ?? convKey, id, String(first.question ?? ""), labels).catch((error) => {
           questionPending.delete(id)
           reject(error instanceof Error ? error : new Error(String(error)))
         })
@@ -1096,18 +1109,29 @@ export function apply(ctx, rawConfig) {
   ctx.on('approval/request', async (request, next) => {
     const sessionId = String(request?.agent?.session?.id ?? '')
     const convKey = sessionId === '' ? undefined : store.convOf(sessionId)
-    if (convKey === undefined) return next()
+    // 未映射会话（GUI 会话、子代理…）：只有开了"接管所有会话"才接，否则照旧让给 GUI
+    let target = convKey === undefined ? undefined : (store.approvalTargetOf(convKey) ?? convKey)
+    let label = convKey
+    if (target === undefined) {
+      if (config.takeoverAllSessions !== true) return next()
+      target = store.ownerC2c()
+      if (target === undefined) {
+        log('takeover skipped: no owner c2c bound yet')
+        return next()
+      }
+      label = `gui:${sessionId.slice(0, 8) || 'unknown'}`
+    }
     if (!botIsListening()) {
       // Nobody is polling the bridge: never swallow the approval, let the GUI ask.
-      log(`approval for ${convKey} handed to the GUI (bot not polling)`)
+      log(`approval for ${label} handed to the GUI (bot not polling)`)
       return next()
     }
-    const approvalTarget = store.approvalTargetOf(convKey) ?? convKey
+    const approvalTarget = target
     const callId = typeof request?.callId === 'string' ? request.callId : ''
     try {
       return await requestDecision({
         approvalId: randomUUID(),
-        convKey,
+        convKey: label,
         approvalTarget,
         toolName: String(request?.toolName ?? 'unknown'),
         reason: String(request?.reason ?? ''),

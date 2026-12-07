@@ -29,6 +29,8 @@ jobs:
           node test/install.test.mjs
           # 设置页规则守卫：新键要读得回、开关要贴着输入框、表情包要贴着保存按钮
           node test/settings-ui.test.mjs
+          # 审批接管：开关开着时未映射会话也要投到主人私聊
+          node test/takeover.test.mjs
       - name: tag must match package.json version
         if: startsWith(github.ref, 'refs/tags/plugin-v')
         working-directory: plugin
