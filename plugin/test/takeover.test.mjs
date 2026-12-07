@@ -144,6 +144,39 @@ const customResult = await customQuestionPromise
 check(customResult?.answers?.[0]?.custom === '我要第三个', 'custom text is carried through')
 check(Array.isArray(customResult?.answers?.[0]?.selected) && customResult.answers[0].selected.length === 0, 'custom answer leaves selected empty')
 
+// 多题：一题一问按序投递、逐题作答，最后按题序一起返回（修复"只解析第一个提问"）
+const postedMulti = []
+globalThis.fetch = async (input, init) => {
+  const target = String(input)
+  if (target.includes(':39062/api/question')) {
+    postedMulti.push(JSON.parse(String(init?.body ?? '{}')))
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  return realFetch(input, init)
+}
+const waitUntil = async (cond) => { for (let i = 0; i < 40 && !cond(); i += 1) await delay(50) }
+const multiPromise = questionHandler(
+  {
+    agent: { id: 'unmapped-agent-9' },
+    questions: [
+      { id: 'q1', question: '第一题', options: [{ label: 'A' }, { label: 'B' }] },
+      { id: 'q2', question: '第二题', options: [{ label: 'C' }, { label: 'D' }] },
+    ],
+  },
+  async () => ({ answers: [] }),
+)
+await waitUntil(() => postedMulti.length >= 1)
+check(postedMulti.length === 1, '先只投递第一题（一题一问，不是全丢出去）')
+await fetch(url + '/answer', { method: 'POST', headers: auth, body: JSON.stringify({ id: postedMulti[0].id, index: 0 }) }).then(r => r.json())
+await waitUntil(() => postedMulti.length >= 2)
+check(postedMulti.length === 2, '第一题答完后才投递第二题')
+await fetch(url + '/answer', { method: 'POST', headers: auth, body: JSON.stringify({ id: postedMulti[1].id, custom: '第二题的答案' }) }).then(r => r.json())
+const multiResult = await multiPromise
+globalThis.fetch = realFetch
+check(multiResult?.answers?.length === 2, '两题答案一起返回')
+check(multiResult?.answers?.[0]?.id === 'q1' && multiResult?.answers?.[0]?.selected?.[0] === 'A', '第一题答案对到 q1')
+check(multiResult?.answers?.[1]?.id === 'q2' && multiResult?.answers?.[1]?.custom === '第二题的答案', '第二题答案是 custom')
+
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' failure(s)')
   process.exit(1)

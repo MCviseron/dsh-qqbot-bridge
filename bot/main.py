@@ -2813,19 +2813,30 @@ class DSHBot(Client):
                         question_id = str(payload.get("id") or "")
                         text = str(payload.get("question") or "")
                         options = [str(item) for item in (payload.get("options") or [])]
-                        if deliver_to and question_id and options:
-                            body = card_block(
-                                "需要你确认",
-                                [text, "来源：" + self.source_label(payload.get("convKey") or "")],
-                                options,
-                                "点下面的按钮，或直接回复序号。",
-                            )
+                        if deliver_to and question_id:
+                            if options:
+                                body = card_block(
+                                    "需要你确认",
+                                    [text, "来源：" + self.source_label(payload.get("convKey") or "")],
+                                    options,
+                                    "点下面的按钮，或直接回复序号。",
+                                )
+                                keyboard = question_keyboard(question_id, options)
+                            else:
+                                # 自由问答：没有选项，只提示用户直接回复答案
+                                body = card_block(
+                                    "需要你回答",
+                                    [text, "来源：" + self.source_label(payload.get("convKey") or "")],
+                                    None,
+                                    "直接回复你的答案即可。",
+                                )
+                                keyboard = None
                             self._bump("questions")
                             self._timeline("question", question_id[:8])
                             # 记录待答提问：该会话里后续发来的文本会被当成「其他」自定义答案
                             self._pending_questions = {k: v for k, v in self._pending_questions.items() if v != deliver_to}
                             self._pending_questions[question_id] = deliver_to
-                            await self.send_text(deliver_to, body, keyboard=question_keyboard(question_id, options))
+                            await self.send_text(deliver_to, body, keyboard=keyboard)
                             log.info("question %s delivered to %s", short_id(question_id), conv_key)
                         path.unlink(missing_ok=True)
             except Exception as error:  # noqa: BLE001 - never let the watcher die

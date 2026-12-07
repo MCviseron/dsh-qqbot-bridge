@@ -324,6 +324,57 @@ export function apply(ctx, rawConfig) {
     if (!response.ok) throw new Error(`bot question endpoint HTTP ${response.status}`)
   }
 
+  // 问一道题并等 QQ 回执：返回 { id, selected, custom? }。
+  // 超时 / abort / 投递失败都会 reject（与旧单题行为一致），由调用方决定整题失败。
+  // options 为空 = 自由问答：卡片只提示"直接回复答案"，用户发来的文本走 custom。
+  const askOneQuestion = (question, target, convKey, signal) => new Promise((resolveOne, rejectOne) => {
+    const pendingId = randomUUID()
+    const answerId = String(question?.id ?? question?.questionId ?? '') || '0'
+    const options = Array.isArray(question?.options) ? question.options : []
+    const labels = options.map((item) => String(item.label ?? item))
+    const timeoutMs = Number(config.approvalTimeoutMs) || 150000
+    const deadline = setTimeout(() => {
+      if (!questionPending.has(pendingId)) return
+      questionPending.delete(pendingId)
+      const error = new Error("ask_user_question timed out waiting for a QQ answer")
+      error.code = "ASK_ABORTED"
+      rejectOne(error)
+    }, timeoutMs)
+    questionPending.set(pendingId, {
+      deadline,
+      resolve: (answer) => {
+        questionPending.delete(pendingId)
+        clearTimeout(deadline)
+        // 契约：UserQuestionResult = { answers: [{ id, selected: string[], custom? }] }
+        // 「其他」：用户直接发消息过来，custom 填消息内容，selected 留空
+        const custom = typeof answer?.custom === 'string' ? answer.custom.trim() : ''
+        if (custom !== '') {
+          resolveOne({ id: answerId, selected: [], custom })
+          return
+        }
+        const index = Number(answer?.index)
+        const picked = labels[index]
+        resolveOne({ id: answerId, selected: picked === undefined ? [] : [picked] })
+      },
+    })
+    if (signal !== undefined && typeof signal.addEventListener === "function") {
+      signal.addEventListener("abort", () => {
+        if (!questionPending.has(pendingId)) return
+        questionPending.delete(pendingId)
+        clearTimeout(deadline)
+        const error = new Error("ask_user_question was aborted before the user answered")
+        error.code = "ASK_ABORTED"
+        rejectOne(error)
+      }, { once: true })
+    }
+    void askOnQq(convKey, pendingId, String(question?.question ?? ''), labels, target).catch((error) => {
+      if (!questionPending.has(pendingId)) return
+      questionPending.delete(pendingId)
+      clearTimeout(deadline)
+      rejectOne(error instanceof Error ? error : new Error(String(error)))
+    })
+  })
+
   const installQuestionChannel = () => {
     if (typeof ctx.on !== 'function') return () => {}
     const sessionToConv = new Map()
@@ -348,9 +399,8 @@ export function apply(ctx, rawConfig) {
       let convKey = sessionToConv.get(agentId) ?? store.convOf(agentId)
       log(`question request: agent=${agentId} conv=${convKey ?? '-'}`)
       const questions = Array.isArray(request?.questions) ? request.questions : []
-      const first = questions[0]
-      const options = Array.isArray(first?.options) ? first.options : []
-      if (first === undefined || options.length === 0) return next()
+      if (questions.length === 0) return next()
+      log(`question request: ${questions.length} question(s)`)
       // 未映射会话：只有开了"接管所有会话"才接，投到主人私聊
       let target = convKey
       if (convKey === undefined) {
@@ -362,50 +412,13 @@ export function apply(ctx, rawConfig) {
         }
         convKey = await sourceLabel(agentId)
       }
-      const id = randomUUID()
-      const labels = options.map((item) => String(item.label ?? item))
-      return new Promise((resolve, reject) => {
-        // 超时兜底：QQ 那边一直没人点也不能把 ask_user_question 挂死
-        const timeoutMs = Number(config.approvalTimeoutMs) || 150000
-        const deadline = setTimeout(() => {
-          if (!questionPending.has(id)) return
-          questionPending.delete(id)
-          const error = new Error("ask_user_question timed out waiting for a QQ answer")
-          error.code = "ASK_ABORTED"
-          reject(error)
-        }, timeoutMs)
-        questionPending.set(id, {
-          deadline,
-          resolve: (answer) => {
-            questionPending.delete(id)
-            // 契约：UserQuestionResult = { answers: [{ id, selected: string[], custom? }] }
-            // 用 questionIndex / 缺 id 会变成"不是合法 JSON 形状"，宿主直接判失败。
-            const questionId = String(first.id ?? first.questionId ?? '') || '0'
-            // 「其他」：用户直接发消息过来，custom 填消息内容，selected 留空
-            const custom = typeof answer?.custom === 'string' ? answer.custom.trim() : ''
-            if (custom !== '') {
-              resolve({ answers: [{ id: questionId, selected: [], custom }] })
-              return
-            }
-            const index = Number(answer?.index)
-            const picked = labels[index]
-            resolve({ answers: [{ id: questionId, selected: picked === undefined ? [] : [picked] }] })
-          },
-        })
-        const signal = request?.signal
-        if (signal !== undefined && typeof signal.addEventListener === "function") {
-          signal.addEventListener("abort", () => {
-            questionPending.delete(id)
-            const error = new Error("ask_user_question was aborted before the user answered")
-            error.code = "ASK_ABORTED"
-            reject(error)
-          })
-        }
-        void askOnQq(convKey, id, String(first.question ?? ""), labels, target ?? convKey).catch((error) => {
-          questionPending.delete(id)
-          reject(error instanceof Error ? error : new Error(String(error)))
-        })
-      })
+      // 一题一问：每题各自 pending + 卡片，全部答完按题序一起返回。
+      // 任一题超时 / abort / 投递失败，整体失败（与旧单题行为一致）。
+      const answers = []
+      for (const question of questions) {
+        answers.push(await askOneQuestion(question, target ?? convKey, convKey, request?.signal))
+      }
+      return { answers }
     }, { global: true, prepend: true })
   }
   // 提示词形状的文本（机器人自己拼的判断/闲聊提示）不许进历史，否则会被当成群友发言回灌给模型

@@ -110,8 +110,9 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         question_id = str((body or {}).get("id") or "")
         text = str((body or {}).get("question") or "")
         options = [str(item) for item in ((body or {}).get("options") or [])]
-        if conv_key == "" or question_id == "" or not options:
-            return web.json_response({"ok": False, "error": "convKey/id/options required"}, status=400)
+        # options 可为空 = 自由问答（只发文字提示，用户直接回复答案）
+        if conv_key == "" or question_id == "":
+            return web.json_response({"ok": False, "error": "convKey/id required"}, status=400)
         # 面板跑在守护进程里，QQ 客户端在子进程里：用文件队列交给子进程发卡片
         outbox = Path("state") / "questions"
         outbox.mkdir(parents=True, exist_ok=True)
