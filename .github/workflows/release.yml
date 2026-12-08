@@ -1,0 +1,44 @@
+name: release
+
+on:
+  push:
+    tags: ["plugin-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract CHANGELOG section for this version
+        id: notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#plugin-v}"
+          python3 - "$VERSION" <<'EOF'
+          import sys, re, pathlib
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          lines = text.splitlines()
+          out, on = [], False
+          for ln in lines:
+              if ln.startswith("## ["):
+                  if on: break
+                  on = ln.startswith(f"## [{ver}]")
+                  continue
+              if on: out.append(ln)
+          body = "\n".join(out).strip()
+          pathlib.Path("notes.md").write_text(body or f"Release {ver}", encoding="utf-8")
+          print("has_section=" + ("true" if body else "false"))
+          EOF
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#plugin-v}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --title "v$VERSION" --notes-file notes.md
+          fi
