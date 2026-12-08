@@ -213,6 +213,7 @@ window.__ModuleLoader__.load({
       const [dash, setDash] = React.useState(null)
       const [dashRange, setDashRange] = React.useState("1h")
       const [dashGroup, setDashGroup] = React.useState("")
+      const [dashGroupOpen, setDashGroupOpen] = React.useState(false)
       const [install, setInstall] = React.useState(null)
       const [installNote, setInstallNote] = React.useState("")
       const [stickers, setStickers] = React.useState([])
@@ -799,15 +800,33 @@ window.__ModuleLoader__.load({
                 onClick: function () { setDashRange(item[0]) },
               }, item[1])
             }),
-            h("select", {
-              style: Object.assign({}, T.input, { width: 160 }),
-              value: dashGroup,
-              onChange: function (ev) { setDashGroup(ev.target.value) },
-            }, [h("option", { key: "", value: "" }, "全部群")].concat(
-              Object.keys(dash.group_names || {}).map(function (key) {
-                return h("option", { key: key, value: key }, (dash.group_names[key] || key))
-              })
-            )),
+            h("div", { style: { position: "relative", display: "inline-block" } },
+              h("button", {
+                style: Object.assign({}, T.tab, { minWidth: 140, textAlign: "left" }),
+                onClick: function () { setDashGroupOpen(!dashGroupOpen) },
+              }, (dashGroup ? (dash.group_names || {})[dashGroup] || dashGroup : "全部群") + " ▾"),
+              dashGroupOpen ? h("div", {
+                style: {
+                  position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 30,
+                  minWidth: 180, maxHeight: 260, overflowY: "auto",
+                  background: "var(--dsw-alias-bg-base, #fff)",
+                  border: "1px solid var(--dsw-alias-border-l2)", borderRadius: 10,
+                  boxShadow: "0 6px 20px rgba(0,0,0,.15)", padding: 4,
+                },
+              }, [""].concat(Object.keys(dash.group_names || {})).map(function (key) {
+                const active = dashGroup === key
+                return h("button", {
+                  key: key || "all",
+                  style: {
+                    display: "block", width: "100%", textAlign: "left", padding: "6px 10px",
+                    border: 0, borderRadius: 6, cursor: "pointer", fontSize: 13,
+                    background: active ? "var(--dsw-alias-fill-hover, rgba(0,0,0,.06))" : "transparent",
+                    color: "var(--dsw-alias-label-primary)",
+                  },
+                  onClick: function () { setDashGroup(key); setDashGroupOpen(false) },
+                }, key ? ((dash.group_names || {})[key] || key) : "全部群")
+              })) : null
+            ),
             h("span", { style: T.hint }, "判断/开口随所选时间范围统计，可分群；「全部」受数据保留期上限约束")),          chartCard(({"1h": "近 1 小时活动", "3h": "近 3 小时活动", "12h": "近 12 小时活动", "today": "今天活动", "3d": "近 3 天活动", "7d": "近 1 周活动", "all": "全部（保留期内）活动"})[dashRange] || "活动", [
             { label: "私聊", color: "#2f6bff" },
             { label: "群聊", color: "#22c55e" },

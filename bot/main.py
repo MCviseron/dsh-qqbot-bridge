@@ -2862,6 +2862,10 @@ class DSHBot(Client):
             log.info("resuming bridge feed from cursor %s", cursor)
         while True:
             _heartbeat()
+            # 定期把已完成的分钟落盘（全局+分群判断），不依赖是否有新的 bump，
+            # 否则安静时段 judge 归档不刷新，仪表盘开口率会一直是 0
+            self._archive_complete_minutes(time.time())
+            self._archive_judge(time.time())
             try:
                 result = await asyncio.wait_for(
                     self.bridge.pull(cursor, self.config.pull_wait_ms),
