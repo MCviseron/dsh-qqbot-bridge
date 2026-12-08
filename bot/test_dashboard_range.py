@@ -35,11 +35,11 @@ def main():
         s = panel._range_stats(md, jd, live, rg, now, 30)
         check(len(s["series"]) > 0, f"range {rg} returns data")
     s1 = panel._range_stats(md, jd, live, "1h", now, 30)
-    check(s1["judge_range"]["calls"] >= 3, "1h judge calls includes group A")
+    check(s1["judge_range"]["calls"] == sum(p.get("judge_calls", 0) for p in s1["series"]) and s1["judge_range"]["calls"] >= 1, "1h all-group judge_calls equals chart sum (from global)")
     check(s1["judge_groups"].get("group:A", {}).get("calls") == 3, "group A 1h calls=3")
     check("group:B" not in s1["judge_groups"], "group B (2h ago) excluded from 1h")
     s3 = panel._range_stats(md, jd, live, "3h", now, 30)
-    check(s3["judge_range"]["calls"] == 5, "3h judge calls = A3 + B2")
+    check(s3["judge_range"]["calls"] == sum(p.get("judge_calls", 0) for p in s3["series"]) and s3["judge_range"]["calls"] >= 2, "3h all-group judge_calls equals chart sum")
     check(s3["judge_groups"]["group:B"]["calls"] == 2, "group B present in 3h")
     # old key alias still works
     check(panel._range_stats(md, jd, live, "hour", now, 30)["range"] == "1h", "hour alias -> 1h")
@@ -47,6 +47,18 @@ def main():
     write_minute(md, int((now - 40 * 86400) // 60) * 60, c2c_msgs=99)
     sa = panel._range_stats(md, jd, live, "all", now, 30)
     check(all(p.get("c2c_msgs", 0) != 99 for p in sa["series"]), "all respects keep_days=30")
+    # dedupe: same minute in archive AND live must count once; all-group judge from global
+    md2 = tmp / "m2"; jd2 = md2 / "judge"
+    t0 = int((now - 60) // 60) * 60
+    write_minute(md2, t0, c2c_msgs=5, judge_calls=2, judge_spoke=1)
+    live2 = {str(t0): {"c2c_msgs": 5, "judge_calls": 2, "judge_spoke": 1},
+             str(int((now - 10) // 60) * 60): {"c2c_msgs": 1}}
+    sd = panel._range_stats(md2, jd2, live2, "1h", now, 30)
+    check(sum(p.get("c2c_msgs", 0) for p in sd["series"]) == 6, "archive+live same minute not double counted (5+1)")
+    check(sd["judge_range"]["calls"] == 2 and sd["judge_range"]["spoke"] == 1, "all-group judge_rate from global archive even when judge dir empty")
+    # today includes recent live minute and archived today minutes, no dup
+    st = panel._range_stats(md2, jd2, live2, "today", now, 30)
+    check(sum(p.get("c2c_msgs", 0) for p in st["series"]) >= 5, "today includes archived+live activity")
     print("ALL PASS" if failures == 0 else f"{failures} FAILED")
     return 0 if failures == 0 else 1
 

@@ -2866,6 +2866,7 @@ class DSHBot(Client):
             # 否则安静时段 judge 归档不刷新，仪表盘开口率会一直是 0
             self._archive_complete_minutes(time.time())
             self._archive_judge(time.time())
+            self._write_metrics()  # 刷新 live series，仪表盘 today/各范围不漏最近分钟
             try:
                 result = await asyncio.wait_for(
                     self.bridge.pull(cursor, self.config.pull_wait_ms),

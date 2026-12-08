@@ -68,36 +68,42 @@ def _range_stats(metrics_dir, judge_dir, live_series, range_key, now, keep_days)
         return rows
 
     agg = {}
+    archived_minutes = set()
     for row in minute_rows(metrics_dir):
         t = int(row.get("minute", 0))
         if t < start:
             continue
+        archived_minutes.add(t)
         cell = agg.setdefault(int(t // step) * step, {})
         for k, v in row.items():
             if k != "minute":
                 cell[k] = cell.get(k, 0) + int(v)
+    # live 未落盘分钟：跳过已在归档里的分钟，避免同一分钟被重复计入
     for bucket, cell in (live_series or {}).items():
         try:
             t = int(bucket)
         except (TypeError, ValueError):
             continue
-        if t < start:
+        if t < start or t in archived_minutes:
             continue
         dst = agg.setdefault(int(t // step) * step, {})
         for k, v in cell.items():
             dst[k] = dst.get(k, 0) + int(v)
     series = [{"t": b, **agg[b]} for b in sorted(agg)]
-    judge_groups = {}
+    # 全部群开口率直接用全局归档的 judge_calls/judge_spoke（与仪表盘其余口径一致），
+    # 不依赖单独的分群归档（它可能滞后/为空）
     judge_range = {"calls": 0, "spoke": 0}
+    for cell in agg.values():
+        judge_range["calls"] += int(cell.get("judge_calls", 0))
+        judge_range["spoke"] += int(cell.get("judge_spoke", 0))
+    judge_groups = {}
     for row in minute_rows(judge_dir):
         t = int(row.get("minute", 0))
         if t < start:
             continue
         g = judge_groups.setdefault(str(row.get("conv", "")), {"calls": 0, "spoke": 0})
         for k in ("calls", "spoke"):
-            n = int(row.get(k, 0))
-            g[k] += n
-            judge_range[k] += n
+            g[k] += int(row.get(k, 0))
     return {"series": series, "step": step, "start": start,
             "judge_range": judge_range, "judge_groups": judge_groups, "range": range_key}
 
