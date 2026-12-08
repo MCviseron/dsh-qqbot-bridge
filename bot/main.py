@@ -2982,6 +2982,7 @@ class DSHBot(Client):
             if self._chat_turns.pop(conv_key, False):
                 self._judge_streaks()[conv_key] = 0
                 self._bump("judge_spoke")
+                self._bump_judge_daily(conv_key, "spoke")
             had_media = bool(SEND_FILE_MARK.search(text) or STICKER_MARK.search(text))
             self._spawn_files(conv_key, text)
             text = STICKER_MARK.sub("", SEND_FILE_MARK.sub("", text)).strip()
@@ -3558,10 +3559,32 @@ class DSHBot(Client):
             forced[conv_key] = time.time()
         return lowered
 
-    def _judge_stats_line(self) -> str:
-        metrics = getattr(self, "_metrics", None) or {}
-        calls = int(metrics.get("judge_calls", 0) or 0)
-        spoke = int(metrics.get("judge_spoke", 0) or 0)
+    def _judge_daily(self, conv_key: str) -> Dict[str, int]:
+        """Per-group, per-day judge counters (prompt only; dashboard uses global metrics)."""
+        today = time.strftime("%Y-%m-%d")
+        store = getattr(self, "_judge_daily_store", None)
+        if store is None or store.get("day") != today:
+            try:
+                saved = json.loads(JUDGE_DAILY_FILE.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                saved = {}
+            store = saved if isinstance(saved, dict) and saved.get("day") == today else {"day": today, "convs": {}}
+            store.setdefault("convs", {})
+            self._judge_daily_store = store
+        return store["convs"].setdefault(conv_key, {"calls": 0, "spoke": 0})
+
+    def _bump_judge_daily(self, conv_key: str, kind: str) -> None:
+        cell = self._judge_daily(conv_key)
+        cell[kind] = int(cell.get(kind, 0)) + 1
+        try:
+            JUDGE_DAILY_FILE.write_text(json.dumps(self._judge_daily_store, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _judge_stats_line(self, conv_key: str) -> str:
+        cell = self._judge_daily(conv_key)
+        calls = int(cell.get("calls", 0) or 0)
+        spoke = int(cell.get("spoke", 0) or 0)
         ratio = (spoke / calls) if calls else 0.0
         target = float(self.rt_float("judge_target_ratio", 0.3))
         return (
@@ -3664,7 +3687,7 @@ class DSHBot(Client):
                 "这之后群里在聊：",
                 *lines,
                 "",
-                self._judge_stats_line(),
+                self._judge_stats_line(conv_key),
                 "",
                 "像群里的一员那样：默认接一句（1~2 句口语），别总结、别复述、别客套、别写成报告。",
                 "只有这三种情况才沉默：",
@@ -3678,6 +3701,7 @@ class DSHBot(Client):
             ]
         )
         self._bump("judge_calls")
+        self._bump_judge_daily(conv_key, "calls")
         self._timeline("judge", f"{len(lines)} 行")
         log.info("judging %d line(s) of chatter in %s", len(lines), conv_key)
         await self._submit(conv_key, prompt, "群友", False, None, chat=True)
@@ -3722,7 +3746,7 @@ class DSHBot(Client):
                 conv_key,
                 transcript,
                 threshold=self._judge_threshold(conv_key),
-                hint=self._judge_stats_line(),
+                hint=self._judge_stats_line(conv_key),
             )
         except BridgeError as error:
             log.warning("plan B judge unavailable (%s); fallback to plain chatter", error)
@@ -3732,9 +3756,12 @@ class DSHBot(Client):
         need_reply = bool(verdict.get("needReply"))
         score = verdict.get("score")
         self._bump("judge_calls")
+        self._bump_judge_daily(conv_key, "calls")
         if isinstance(score, int) and 0 <= score <= 3:
             self._bump("judge_score%d" % score)
         self._bump("judge_spoke" if need_reply else "judge_silent")
+        if need_reply:
+            self._bump_judge_daily(conv_key, "spoke")
         self._judge_streaks()[conv_key] = 0 if need_reply else self._judge_streaks().get(conv_key, 0) + 1
         note = str(verdict.get("note") or "").strip()
         if not need_reply:
@@ -4260,6 +4287,8 @@ MEMBERS_FILE = STATE_DIR / "members.json"
 STREAMS_FILE = STATE_DIR / "streams.json"
 METRICS_FILE = STATE_DIR / "metrics.json"
 METRICS_DIR = STATE_DIR / "metrics"
+# 提示词专用的"按群按天"判断计数，独立于 metrics.json，仪表盘不受影响
+JUDGE_DAILY_FILE = STATE_DIR / "judge_daily.json"
 GROUPS_FILE = STATE_DIR / "groups.json"
 STOP_FLAG = STATE_DIR / "stop.flag"
 SUPERVISOR_PID = STATE_DIR / "supervisor.pid"
