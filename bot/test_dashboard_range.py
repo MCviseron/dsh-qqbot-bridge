@@ -22,7 +22,8 @@ def main():
         if not c: failures += 1
     tmp = Path(tempfile.mkdtemp())
     md = tmp / "metrics"; jd = md / "judge"
-    now = time.time()
+    # pin to a fixed second inside the current minute so bucket boundaries never race
+    now = float(int(time.time() // 60) * 60 + 30)
     # global per-minute activity spread across ranges
     for t in (now - 60, now - 2 * 3600, now - 5 * 3600, now - 2 * 86400, now - 6 * 86400):
         write_minute(md, int(t // 60) * 60, c2c_msgs=1, group_msgs=2, judge_calls=1, judge_spoke=1)
