@@ -19,6 +19,12 @@
 
 - （暂无）
 
+## [0.6.3] - 2026-12-09
+
+### 修复
+
+- **虚拟机升级后只有「今天/一周」有数据（旧 panel 残留）**：根因是代码刷新时 `restartBot()` 只要面板可达就走 `/api/manage restart`，它只重启 **child**，而 `panel.py` 跑在 **supervisor** 里不重启 → 永远加载旧 panel（旧版只处理 today/7d）。现 `restartBot()` 一律结束 supervisor+child，下一轮 `ensureBot` 用新代码重新拉起，仪表盘各范围随之生效。
+
 ## [0.6.2] - 2026-12-09
 
 ### 修复

@@ -127,20 +127,9 @@ export function apply(ctx, rawConfig) {
   // 机器人进程是旧代码时，/api/config 里没有新加的键（面板就会显示"关闭 + 空白"）。
   // 所以代码一更新就重启一次机器人，让新代码与新配置键生效。
   const restartBot = async () => {
-    try {
-      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/api/manage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'restart' }),
-        signal: AbortSignal.timeout(6000),
-      })
-      if (response.ok) {
-        log('bot restarted to load the refreshed code')
-        return true
-      }
-    } catch (error) {
-      // 面板不可达：直接结束 supervisor，下一轮 ensureBot 会用新代码拉起来
-    }
+    // 必须连 supervisor 一起结束：panel.py 跑在 supervisor 里，/api/manage restart
+    // 只重启 child，supervisor 不重启就永远加载旧 panel（表现为只有 today/7d 有数据）。
+    // 结束 supervisor+child 后，下一轮 ensureBot 会用新代码重新拉起。
     for (const name of ['supervisor.pid', 'child.pid']) {
       let pid = 0
       try {
