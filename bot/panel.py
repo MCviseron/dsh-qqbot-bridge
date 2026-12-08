@@ -87,7 +87,20 @@ def _range_stats(metrics_dir, judge_dir, live_series, range_key, now, keep_days)
         dst = agg.setdefault(int(t // step) * step, {})
         for k, v in cell.items():
             dst[k] = dst.get(k, 0) + int(v)
-    series = [{"t": b, **agg[b]} for b in sorted(agg)]
+    # 密集补 0：从 start 到 now 每个桶都要有点，否则没有活动的时段会断线/跳点，
+    # 只剩零星几个桶时图上就只是一个点（1h/1天"没图"正是这个原因）。
+    base_keys = ("c2c_msgs", "group_msgs", "judge_calls", "judge_spoke", "streams")
+    keys = set(base_keys)
+    for cell in agg.values():
+        keys.update(cell.keys())
+    current = int(now // step) * step
+    series = []
+    for b in range(start, current + step, step):
+        cell = agg.get(b, {})
+        row = {"t": b}
+        for k in keys:
+            row[k] = int(cell.get(k, 0))
+        series.append(row)
     # 全部群开口率直接用全局归档的 judge_calls/judge_spoke（与仪表盘其余口径一致），
     # 不依赖单独的分群归档（它可能滞后/为空）
     judge_range = {"calls": 0, "spoke": 0}

@@ -34,6 +34,16 @@ def main():
     for rg in ("1h", "3h", "12h", "today", "3d", "7d", "all"):
         s = panel._range_stats(md, jd, live, rg, now, 30)
         check(len(s["series"]) > 0, f"range {rg} returns data")
+    # dense zero-filled axis for every range: no gaps, full window, base keys present
+    base = set(("c2c_msgs", "group_msgs", "judge_calls", "judge_spoke", "streams"))
+    for rg in ("1h", "3h", "12h", "1d", "3d", "7d", "all"):
+        s = panel._range_stats(md, jd, live, rg, now, 30)
+        step = s["step"]
+        current = int(now // step) * step
+        expected = (current - s["start"]) // step + 1
+        dense = len(s["series"]) == expected
+        filled = all(base <= set(p.keys()) for p in s["series"])
+        check(dense and filled, f"{rg} dense zero-filled axis ({len(s['series'])} pts)")
     s1 = panel._range_stats(md, jd, live, "1h", now, 30)
     check(s1["judge_range"]["calls"] == sum(p.get("judge_calls", 0) for p in s1["series"]) and s1["judge_range"]["calls"] >= 1, "1h all-group judge_calls equals chart sum (from global)")
     check(s1["judge_groups"].get("A", {}).get("calls") == 3, "group A 1h calls=3 (raw openid key)")
