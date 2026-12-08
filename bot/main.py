@@ -2393,8 +2393,9 @@ class DSHBot(Client):
                 persona=persona,
             )
         except BridgeError as error:
+            # 详细报错只进日志，给用户的是人设口吻的软提示，不暴露内部错误
             log.error("inbound failed: %s", error)
-            await self.send_text(conv_key, f"DSH 桥接不可用：{error}")
+            await self.send_text(conv_key, "哎呀，本鱼似乎出了一点问题。")
             return
         self._submitted_at[conv_key] = time.time()
         self._inflight[conv_key] = self._inflight.get(conv_key, 0) + 1
