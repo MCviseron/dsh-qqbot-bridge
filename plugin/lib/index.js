@@ -1046,7 +1046,17 @@ export function apply(ctx, rawConfig) {
     }
     try {
       const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/health`, { signal: AbortSignal.timeout(4000) })
-      if (response.ok) return
+      if (response.ok) {
+        // 即使磁盘 marker 已等于新版本，supervisor 进程仍可能跑旧代码（历史刷新只重启
+        // child 留下的坑）。用进程自报的 code_version 识破并回收，不依赖 marker。
+        const doc = await response.json().catch(() => ({}))
+        const running = typeof doc.code_version === 'string' ? doc.code_version : ''
+        if (running !== '' && pluginVersion !== '' && running !== pluginVersion) {
+          log(`supervisor runs old code ${running} != ${pluginVersion}; recycling`)
+          await restartBot()
+        }
+        return
+      }
     } catch {
       // panel unreachable -> the supervisor is gone, start it
     }

@@ -20,6 +20,12 @@ from typing import Any, Dict, Optional
 
 log = logging.getLogger("dsh-qq-bot.panel")
 STICKER_DIR = Path(__file__).resolve().parent.parent / "assets" / "stickers"
+# 冻结"本进程启动时"的代码版本：磁盘 marker 可能已被刷新但进程没重启，
+# 用启动时读到的值才能识破"活着但跑旧代码"的 supervisor
+try:
+    CODE_VERSION = (Path(__file__).resolve().parent / ".bridge-version").read_text(encoding="utf-8").strip()
+except OSError:
+    CODE_VERSION = ""
 
 from aiohttp import web
 
@@ -304,7 +310,7 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         return web.json_response({"ok": True, "lines": lines})
 
     async def health(request: web.Request) -> web.Response:
-        return web.json_response({"ok": True, "panel": "dsh-qq-bot", "bot": control.status()})
+        return web.json_response({"ok": True, "panel": "dsh-qq-bot", "code_version": CODE_VERSION, "bot": control.status()})
 
     app.middlewares.append(cors)
     async def stickers(request: web.Request) -> web.Response:

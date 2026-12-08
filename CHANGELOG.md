@@ -19,6 +19,17 @@
 
 - （暂无）
 
+## [0.6.6] - 2026-12-09
+
+### 修复
+
+- **自动重抄/重启不生效的残留坑**：`ensureFresh` 只比磁盘 marker，若历史上某次刷新只重启了 child（0.6.3 前的 bug），marker 已等于新版本而 supervisor 进程仍跑旧代码，此后自动刷新永不触发，只能手动重启。现 panel 在**启动时冻结** `code_version` 并经 `/health` 上报；`ensureBot` 即使 marker 相等，只要进程自报版本≠插件版本就回收 supervisor，自愈无需手动。
+
+### 测试
+
+- 新增 `plugin/test/refresh.test.mjs`（ensureFresh 版本不一致→重抄+改 marker、相等→不刷新、未安装→不刷新），已挂 CI。
+- 新增 `bot/test_code_version.py`（CODE_VERSION 启动时冻结、进程不随磁盘 marker 变化）。
+
 ## [0.6.5] - 2026-12-09
 
 ### 修复
