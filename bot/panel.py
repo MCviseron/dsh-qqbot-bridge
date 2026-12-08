@@ -321,8 +321,31 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
                     log_sizes[path.name] = path.stat().st_size
                 except OSError:
                     pass
-        range_key = str(request.query.get("range") or "hour")
+        range_key = str(request.query.get("range") or "1h")
+        if range_key == "hour":
+            range_key = "1h"
+        now = time.time()
+        keep_days = 30
+        try:
+            keep_days = max(1, int(read_json(Path("config.json"), {}).get("metrics_keep_days", 30)))
+        except (TypeError, ValueError):
+            pass
+        # (window_seconds, step_seconds); today/all 特殊处理；all 受保留期上限约束
+        specs = {"1h": (3600, 60), "3h": (10800, 180), "12h": (43200, 600),
+                 "today": (None, 60), "3d": (259200, 1800), "7d": (604800, 3600), "all": (None, None)}
+        window, step = specs.get(range_key, specs["1h"])
+        if range_key == "today":
+            lt = time.localtime(now)
+            start = now - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
+        elif range_key == "all":
+            start = now - keep_days * 86400
+            step = max(3600, int((keep_days * 86400) / 720 // 3600) * 3600)
+        else:
+            start = now - window
+        step = max(60, int(step))
+        start = int(start // step) * step
         metrics_dir = Path("state") / "metrics"
+        judge_dir = metrics_dir / "judge"
         history_days = []
         try:
             if metrics_dir.is_dir():
@@ -343,26 +366,58 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
                     history_days.append({"day": path.stem, "minutes": minutes, "total": total})
         except OSError:
             history_days = []
-        file_series = []
-        if range_key in ("today", "7d") and metrics_dir.is_dir():
-            wanted = sorted(metrics_dir.glob("*.jsonl"))[-7:] if range_key == "7d" else sorted(metrics_dir.glob("*.jsonl"))[-1:]
-            for path in wanted:
+        def minute_rows(folder):
+            rows = []
+            if not folder.is_dir():
+                return rows
+            for path in sorted(folder.glob("*.jsonl")):
+                try:
+                    day_start = time.mktime(time.strptime(path.stem, "%Y-%m-%d"))
+                except ValueError:
+                    continue
+                if day_start + 86400 < start:
+                    continue
                 try:
                     for line in path.read_text(encoding="utf-8").splitlines():
                         if line.strip():
-                            row = json.loads(line)
-                            file_series.append({"t": int(row.pop("minute")), **{k: int(v) for k, v in row.items()}})
+                            rows.append(json.loads(line))
                 except (OSError, ValueError):
                     continue
-            file_series.sort(key=lambda row: row["t"])
-        raw_series = metrics.get("series") or {}
-        series = []
-        try:
-            for bucket in sorted(raw_series, key=lambda key: int(key))[-90:]:
-                cell = raw_series[bucket]
-                series.append({"t": int(bucket), **{k: int(v) for k, v in cell.items()}})
-        except (TypeError, ValueError):
-            series = []
+            return rows
+
+        # 全局：归档分钟 + _live_ 未落盘分钟，按 step 聚合
+        agg = {}
+        for row in minute_rows(metrics_dir):
+            t = int(row.get("minute", 0))
+            if t < start:
+                continue
+            cell = agg.setdefault(int(t // step) * step, {})
+            for k, v in row.items():
+                if k != "minute":
+                    cell[k] = cell.get(k, 0) + int(v)
+        for bucket, cell in (metrics.get("series") or {}).items():
+            try:
+                t = int(bucket)
+            except (TypeError, ValueError):
+                continue
+            if t < start:
+                continue
+            dst = agg.setdefault(int(t // step) * step, {})
+            for k, v in cell.items():
+                dst[k] = dst.get(k, 0) + int(v)
+        series = [{"t": b, **agg[b]} for b in sorted(agg)]
+        # 分群判断：按群按分钟归档，在所选范围内求和
+        judge_groups = {}
+        judge_range = {"calls": 0, "spoke": 0}
+        for row in minute_rows(judge_dir):
+            t = int(row.get("minute", 0))
+            if t < start:
+                continue
+            g = judge_groups.setdefault(str(row.get("conv", "")), {"calls": 0, "spoke": 0})
+            for k in ("calls", "spoke"):
+                n = int(row.get(k, 0))
+                g[k] += n
+                judge_range[k] += n
         error_count = 0
         try:
             log_path = Path("logs") / "viseron_qqbotpy.log"
@@ -421,8 +476,12 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
             "members": member_count,
             "group_names": group_names,
             "groups_detail": groups_detail,
-            "series": series if range_key == "hour" else file_series[-1440:],
+            "series": series,
             "range": range_key,
+            "step": step,
+            "start": start,
+            "judge_range": judge_range,
+            "judge_groups": judge_groups,
             "history": history_days,
             "events": list(reversed((metrics.get("events") or [])[-12:])),
             "runtime": metrics.get("runtime") or {},

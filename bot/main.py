@@ -2638,6 +2638,14 @@ class DSHBot(Client):
                 if day_start < cutoff:
                     path.unlink(missing_ok=True)
                     removed += 1
+            for path in JUDGE_SERIES_DIR.glob("*.jsonl"):
+                try:
+                    day_start = time.mktime(time.strptime(path.stem, "%Y-%m-%d"))
+                except ValueError:
+                    continue
+                if day_start < cutoff:
+                    path.unlink(missing_ok=True)
+                    removed += 1
             for path in LOG_DIR.glob("*.log.*"):
                 try:
                     if path.stat().st_mtime < cutoff:
@@ -3580,6 +3588,43 @@ class DSHBot(Client):
             JUDGE_DAILY_FILE.write_text(json.dumps(self._judge_daily_store, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
+        # 按群按分钟明细（仪表盘分群/任意范围用）
+        now = time.time()
+        bucket = int(now // 60) * 60
+        series = getattr(self, "_judge_series", None)
+        if series is None:
+            series = self._judge_series = {}
+        convs = series.setdefault(bucket, {})
+        jcell = convs.setdefault(conv_key, {"calls": 0, "spoke": 0})
+        jcell[kind] = int(jcell.get(kind, 0)) + 1
+        self._archive_judge(now)
+
+    def _archive_judge(self, now: float) -> None:
+        """Append finished per-group judge minutes to state/metrics/judge/<day>.jsonl."""
+        series = getattr(self, "_judge_series", None)
+        if not series:
+            return
+        written = getattr(self, "_judge_archived", None)
+        if written is None:
+            written = self._judge_archived = set()
+        current = int(now // 60) * 60
+        try:
+            JUDGE_SERIES_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        for bucket in sorted(series):
+            if bucket >= current or bucket in written:
+                continue
+            day = time.strftime("%Y-%m-%d", time.localtime(bucket))
+            try:
+                with (JUDGE_SERIES_DIR / f"{day}.jsonl").open("a", encoding="utf-8") as handle:
+                    for conv, cell in series[bucket].items():
+                        handle.write(json.dumps({"minute": int(bucket), "conv": conv, **cell}, ensure_ascii=False) + chr(10))
+            except OSError:
+                continue
+            written.add(bucket)
+        if len(written) > 2000:
+            self._judge_archived = set(sorted(written)[-500:])
 
     def _judge_stats_line(self, conv_key: str) -> str:
         cell = self._judge_daily(conv_key)
@@ -4289,6 +4334,8 @@ METRICS_FILE = STATE_DIR / "metrics.json"
 METRICS_DIR = STATE_DIR / "metrics"
 # 提示词专用的"按群按天"判断计数，独立于 metrics.json，仪表盘不受影响
 JUDGE_DAILY_FILE = STATE_DIR / "judge_daily.json"
+# 按群按分钟的判断明细，供仪表盘任意时间范围/分群查看；独立子目录，不影响全局 history
+JUDGE_SERIES_DIR = METRICS_DIR / "judge"
 GROUPS_FILE = STATE_DIR / "groups.json"
 STOP_FLAG = STATE_DIR / "stop.flag"
 SUPERVISOR_PID = STATE_DIR / "supervisor.pid"

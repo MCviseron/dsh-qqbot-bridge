@@ -211,7 +211,8 @@ window.__ModuleLoader__.load({
       const [follow, setFollow] = React.useState(true)
       const [tab, setTab] = React.useState("settings")
       const [dash, setDash] = React.useState(null)
-      const [dashRange, setDashRange] = React.useState("hour")
+      const [dashRange, setDashRange] = React.useState("1h")
+      const [dashGroup, setDashGroup] = React.useState("")
       const [install, setInstall] = React.useState(null)
       const [installNote, setInstallNote] = React.useState("")
       const [stickers, setStickers] = React.useState([])
@@ -745,7 +746,7 @@ window.__ModuleLoader__.load({
         const logs = dash.logs || {}
         const uptime = Number(dash.uptime_s || 0)
         const human = uptime > 0 ? Math.floor(uptime / 3600) + "h " + Math.floor((uptime % 3600) / 60) + "m" : "—"
-        const points = buildSeries(dash.series, ["c2c_msgs", "group_msgs", "judge_spoke", "streams"], dashRange)
+        const points = dash.series || []
         const sumKey = function (key) {
           return (points || []).reduce(function (acc, point) { return acc + Number(point[key] || 0) }, 0)
         }
@@ -753,6 +754,11 @@ window.__ModuleLoader__.load({
         const rangeGroup = sumKey("group_msgs")
         const rangeSpoke = sumKey("judge_spoke")
         const rangeStreams = sumKey("streams")
+        const jr = dash.judge_range || { calls: 0, spoke: 0 }
+        const jg = dashGroup ? ((dash.judge_groups || {})[dashGroup] || { calls: 0, spoke: 0 }) : null
+        const selJudged = jg ? jg.calls : jr.calls
+        const selSpoke = jg ? jg.spoke : jr.spoke
+        const selRate = selJudged > 0 ? selSpoke / selJudged : 0
         const totalMsgs = (c.c2c_msgs || 0) + (c.group_msgs || 0)
         const judged = c.judge_calls || 0
         const spoke = c.judge_spoke || 0
@@ -778,7 +784,7 @@ window.__ModuleLoader__.load({
           h("div", { style: T.kpiRow },
             kpi("运行时长", human, (botInfo.online ? "在线" : "离线") + " · pid " + (botInfo.pid || "—")),
             kpi("消息（本区间）", rangeC2c + rangeGroup, "私聊 " + rangeC2c + " · 群 " + rangeGroup),
-            kpi("开口（本区间）", rangeSpoke, "累计 " + spoke + " 次 · 判断 " + judged),
+            kpi("开口（本区间）", selSpoke, (dashGroup ? "本群" : "全部群") + " · 判断 " + selJudged + " 次"),
             kpi("流式（本区间）", rangeStreams, "累计 " + streamed + " 次 · 降级 " + fallbacks)),
           h("div", { style: T.kpiRow },
             kpi("累计消息", totalMsgs, "自首次运行起，重启不清零"),
@@ -786,14 +792,23 @@ window.__ModuleLoader__.load({
             kpi("省下的调用", c.hook_skips || 0, "钩子预筛直接跳过"),
             kpi("内存/错误", (dash.memory_mb ? dash.memory_mb + " MB" : "—") + " / " + (dash.errors || 0), "工作集 / 日志 ERROR 数")),
           h("div", { style: T.actions },
-            [["hour", "近 60 分钟"], ["today", "今天"], ["7d", "近 7 天"]].map(function (item) {
+            [["1h", "1小时"], ["3h", "3小时"], ["12h", "12小时"], ["today", "今天"], ["3d", "3天"], ["7d", "1周"], ["all", "全部"]].map(function (item) {
               return h("button", {
                 key: item[0],
                 style: dashRange === item[0] ? Object.assign({}, T.tab, T.tabActive) : T.tab,
                 onClick: function () { setDashRange(item[0]) },
               }, item[1])
             }),
-            h("span", { style: T.hint }, dashRange === "hour" ? "近 60 分钟，按分钟聚合" : "读取 state/metrics/*.jsonl，停机也留档")),          chartCard(dashRange === "hour" ? "近 60 分钟活动" : dashRange === "today" ? "今天每分钟活动" : "近 7 天每 30 分钟活动", [
+            h("select", {
+              style: Object.assign({}, T.input, { width: 160 }),
+              value: dashGroup,
+              onChange: function (ev) { setDashGroup(ev.target.value) },
+            }, [h("option", { key: "", value: "" }, "全部群")].concat(
+              Object.keys(dash.group_names || {}).map(function (key) {
+                return h("option", { key: key, value: key }, (dash.group_names[key] || key))
+              })
+            )),
+            h("span", { style: T.hint }, "判断/开口随所选时间范围统计，可分群；「全部」受数据保留期上限约束")),          chartCard(({"1h": "近 1 小时活动", "3h": "近 3 小时活动", "12h": "近 12 小时活动", "today": "今天活动", "3d": "近 3 天活动", "7d": "近 1 周活动", "all": "全部（保留期内）活动"})[dashRange] || "活动", [
             { label: "私聊", color: "#2f6bff" },
             { label: "群聊", color: "#22c55e" },
             { label: "开口", color: "#f59e0b" },
@@ -802,7 +817,7 @@ window.__ModuleLoader__.load({
             c2c_msgs: "#2f6bff", group_msgs: "#22c55e", judge_spoke: "#f59e0b", streams: "#a855f7",
           })),
           h("div", { style: T.kpiRow },
-            h("div", { style: T.card }, ring(speakRate, "开口率", spoke + " / " + judged + " 次判断", "#f59e0b")),
+            h("div", { style: T.card }, ring(selRate, "开口率", selSpoke + " / " + selJudged + " 次判断", "#f59e0b")),
             h("div", { style: T.card }, ring(streamed > 0 ? streamOk : 0, streamed > 0 ? "流式成功率" : "流式（暂无数据）", streamed + " 次 · 降级 " + fallbacks, "#a855f7")),
             h("div", { style: Object.assign({}, T.card, { gridColumn: "span 2" }) },
               h("div", { style: T.cardTitle }, "动作分布"),
