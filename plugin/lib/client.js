@@ -793,7 +793,7 @@ window.__ModuleLoader__.load({
             kpi("省下的调用", c.hook_skips || 0, "钩子预筛直接跳过"),
             kpi("内存/错误", (dash.memory_mb ? dash.memory_mb + " MB" : "—") + " / " + (dash.errors || 0), "工作集 / 日志 ERROR 数")),
           h("div", { style: T.actions },
-            [["1h", "1小时"], ["3h", "3小时"], ["12h", "12小时"], ["today", "今天"], ["3d", "3天"], ["7d", "1周"], ["all", "全部"]].map(function (item) {
+            [["1h", "1小时"], ["3h", "3小时"], ["12h", "12小时"], ["1d", "1天"], ["3d", "3天"], ["7d", "1周"], ["all", "全部"]].map(function (item) {
               return h("button", {
                 key: item[0],
                 style: dashRange === item[0] ? Object.assign({}, T.tab, T.tabActive) : T.tab,
@@ -827,7 +827,7 @@ window.__ModuleLoader__.load({
                 }, key ? ((dash.group_names || {})[key] || key) : "全部群")
               })) : null
             ),
-            h("span", { style: T.hint }, "判断/开口随所选时间范围统计，可分群；「全部」受数据保留期上限约束")),          chartCard(({"1h": "近 1 小时活动", "3h": "近 3 小时活动", "12h": "近 12 小时活动", "today": "今天活动", "3d": "近 3 天活动", "7d": "近 1 周活动", "all": "全部（保留期内）活动"})[dashRange] || "活动", [
+            h("span", { style: T.hint }, "判断/开口随所选时间范围统计，可分群；「全部」受数据保留期上限约束")),          chartCard(({"1h": "近 1 小时活动", "3h": "近 3 小时活动", "12h": "近 12 小时活动", "1d": "近 1 天活动", "today": "近 1 天活动", "3d": "近 3 天活动", "7d": "近 1 周活动", "all": "全部（保留期内）活动"})[dashRange] || "活动", [
             { label: "私聊", color: "#2f6bff" },
             { label: "群聊", color: "#22c55e" },
             { label: "开口", color: "#f59e0b" },

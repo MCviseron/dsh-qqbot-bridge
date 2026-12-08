@@ -32,15 +32,13 @@ def _range_stats(metrics_dir, judge_dir, live_series, range_key, now, keep_days)
 
     Pure/side-effect-free so it can be unit-tested. Returns series/step/start/judge_*.
     """
-    alias = {"hour": "1h", "60": "1h", "60m": "1h", "1w": "7d", "week": "7d"}
+    alias = {"hour": "1h", "60": "1h", "60m": "1h", "1w": "7d", "week": "7d", "today": "1d"}
     range_key = alias.get(range_key, range_key)
+    # 1天 = 滚动 24h（1 天前到现在），不是从零點开始
     specs = {"1h": (3600, 60), "3h": (10800, 180), "12h": (43200, 600),
-             "today": (None, 60), "3d": (259200, 1800), "7d": (604800, 3600), "all": (None, None)}
+             "1d": (86400, 60), "3d": (259200, 1800), "7d": (604800, 3600), "all": (None, None)}
     window, step = specs.get(range_key, specs["1h"])
-    if range_key == "today":
-        lt = time.localtime(now)
-        start = now - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
-    elif range_key == "all":
+    if range_key == "all":
         start = now - keep_days * 86400
         step = max(3600, int((keep_days * 86400) / 720 // 3600) * 3600)
     else:
@@ -101,7 +99,10 @@ def _range_stats(metrics_dir, judge_dir, live_series, range_key, now, keep_days)
         t = int(row.get("minute", 0))
         if t < start:
             continue
-        g = judge_groups.setdefault(str(row.get("conv", "")), {"calls": 0, "spoke": 0})
+        conv = str(row.get("conv", ""))
+        # 与 group_names/下拉的键一致：群用裸 openid，去掉 "group:" 前缀
+        key = conv[len("group:"):] if conv.startswith("group:") else conv
+        g = judge_groups.setdefault(key, {"calls": 0, "spoke": 0})
         for k in ("calls", "spoke"):
             g[k] += int(row.get(k, 0))
     return {"series": series, "step": step, "start": start,

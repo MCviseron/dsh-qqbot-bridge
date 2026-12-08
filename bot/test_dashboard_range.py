@@ -36,11 +36,11 @@ def main():
         check(len(s["series"]) > 0, f"range {rg} returns data")
     s1 = panel._range_stats(md, jd, live, "1h", now, 30)
     check(s1["judge_range"]["calls"] == sum(p.get("judge_calls", 0) for p in s1["series"]) and s1["judge_range"]["calls"] >= 1, "1h all-group judge_calls equals chart sum (from global)")
-    check(s1["judge_groups"].get("group:A", {}).get("calls") == 3, "group A 1h calls=3")
-    check("group:B" not in s1["judge_groups"], "group B (2h ago) excluded from 1h")
+    check(s1["judge_groups"].get("A", {}).get("calls") == 3, "group A 1h calls=3 (raw openid key)")
+    check("B" not in s1["judge_groups"], "group B (2h ago) excluded from 1h")
     s3 = panel._range_stats(md, jd, live, "3h", now, 30)
     check(s3["judge_range"]["calls"] == sum(p.get("judge_calls", 0) for p in s3["series"]) and s3["judge_range"]["calls"] >= 2, "3h all-group judge_calls equals chart sum")
-    check(s3["judge_groups"]["group:B"]["calls"] == 2, "group B present in 3h")
+    check(s3["judge_groups"]["B"]["calls"] == 2, "group B present in 3h (raw openid key)")
     # old key alias still works
     check(panel._range_stats(md, jd, live, "hour", now, 30)["range"] == "1h", "hour alias -> 1h")
     # retention boundary for all
@@ -59,6 +59,18 @@ def main():
     # today includes recent live minute and archived today minutes, no dup
     st = panel._range_stats(md2, jd2, live2, "today", now, 30)
     check(sum(p.get("c2c_msgs", 0) for p in st["series"]) >= 5, "today includes archived+live activity")
+    # per-group key normalized to raw openid (matches dropdown/group_names)
+    md3 = tmp / "m3"; jd3 = tmp / "j3"
+    write_minute(jd3, int((now - 60) // 60) * 60, conv="group:G1", calls=4, spoke=2)
+    sg = panel._range_stats(md3, jd3, {}, "1d", now, 30)
+    check(sg["judge_groups"].get("G1", {}).get("calls") == 4, "judge_groups keyed by raw openid (selecting the group works)")
+    # rolling 1d excludes activity older than 24h
+    md4 = tmp / "m4"
+    write_minute(md4, int((now - 2 * 86400) // 60) * 60, c2c_msgs=7)
+    write_minute(md4, int((now - 60) // 60) * 60, c2c_msgs=1)
+    s1d = panel._range_stats(md4, tmp / "none", {}, "1d", now, 30)
+    check(all(p.get("c2c_msgs", 0) != 7 for p in s1d["series"]), "1d is rolling 24h (excludes 2d ago)")
+    check(panel._range_stats(md4, tmp / "none", {}, "today", now, 30)["range"] == "1d", "today alias -> 1d")
     print("ALL PASS" if failures == 0 else f"{failures} FAILED")
     return 0 if failures == 0 else 1
 
