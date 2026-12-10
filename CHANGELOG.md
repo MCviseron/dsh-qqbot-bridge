@@ -19,6 +19,12 @@
 
 - （暂无）
 
+## [0.6.8] - 2026-12-10
+
+### 修复
+
+- **自动分组路径对、侧栏仍显示「未分组」**：DSH 侧栏的分组依据是 `workspace.json` 里 workspace 的 `sessionIds`，不是会话 cwd。`/分组` 有效是因为 `dsh-edit-file-workspace` 的 move 最后会 `attachSession()` 把会话挂进 workspace；而自动分组只 `create({cwd})` 设了目录、从未 attach。现在新建与已存在会话都复用同一套 move：新建后立即 attach，旧会话首条消息时搬家并 attach（每会话一次），`rebind` 的新建兜底同样 attach。cwd 与 workspace 成员关系一致，侧栏才会显示为已分组。
+
 ## [0.6.7] - 2026-12-09
 
 ### 修复

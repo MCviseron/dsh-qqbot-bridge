@@ -717,13 +717,38 @@ export function apply(ctx, rawConfig) {
       const sessionController = host.sessionController
       if (sessionController === undefined) return { ok: false, error: 'sessionController unavailable' }
 
+      const wsOverrides = { autoGroup: body?.autoGroup ?? body?.auto_group, autoGroupRoot: body?.autoGroupRoot ?? body?.auto_group_root }
+      const targetDir = await workspaceFor(convKey, wsOverrides)
       let sessionId = store.sessionOf(convKey)
       let freshSession = false
+      if (sessionId !== undefined && !workspaceEnsured.has(convKey)) {
+        // 自动分组对"已绑定的旧会话"同样生效：复用 /分组 的搬家逻辑（moveSessionTo）
+        if (targetDir === config.cwd) {
+          workspaceEnsured.add(convKey)
+        } else {
+          const moved = await moveSessionTo(sessionId, targetDir)
+          if (moved.ok) {
+            workspaceEnsured.add(convKey)
+            log(`auto-group moved ${convKey} → ${targetDir}`)
+          } else {
+            log(`auto-group move failed (${convKey}): ${moved.reason}; recreating in ${targetDir}`)
+            sessionId = undefined
+          }
+        }
+      }
       if (sessionId === undefined) {
-        const created = await sessionController.create({ cwd: await workspaceFor(convKey, { autoGroup: body?.autoGroup ?? body?.auto_group, autoGroupRoot: body?.autoGroupRoot ?? body?.auto_group_root }) })
+        const created = await sessionController.create({ cwd: targetDir })
         sessionId = String(created.sessionId)
         freshSession = true
+        workspaceEnsured.add(convKey)
         log(`session created: ${convKey} → ${sessionId}`)
+        // create({cwd}) 只设了工作目录，不会把会话挂进 workspace（侧栏仍显示未分组）；
+        // 必须再走一次 /分组 的 move 把 session attach 到该 workspace。
+        if (targetDir !== config.cwd) {
+          const attached = await moveSessionTo(sessionId, targetDir)
+          if (attached.ok) log(`auto-group attached ${convKey} to workspace ${targetDir}`)
+          else log(`auto-group attach failed (${convKey}): ${attached.reason}`)
+        }
       }
       await store.bind(convKey, sessionId, typeof body?.approvalTarget === 'string' ? body.approvalTarget : undefined)
         sessionToConv.set(String(sessionId), convKey)
@@ -784,7 +809,10 @@ export function apply(ctx, rawConfig) {
       let fallbackReason = ""
       if (existing !== undefined) {
         const moved = await moveSessionTo(existing, dir)
-        if (moved.ok) return { ok: true, sessionId: existing, cwd: dir, moved: true, sandbox: moved.sandbox }
+        if (moved.ok) {
+          workspaceEnsured.add(convKey)
+          return { ok: true, sessionId: existing, cwd: dir, moved: true, sandbox: moved.sandbox }
+        }
         fallbackReason = String(moved.reason || 'move failed')
         log(`session move failed (${convKey}): ${fallbackReason}; falling back to a new session`)
       }
@@ -793,6 +821,12 @@ export function apply(ctx, rawConfig) {
         const sessionId = String(created.sessionId)
         await store.bind(convKey, sessionId, typeof body?.approvalTarget === 'string' ? body.approvalTarget : undefined)
         sessionToConv.set(String(sessionId), convKey)
+        workspaceEnsured.add(convKey)
+        // create 只设 cwd，不会挂进 workspace；再走一次 move 让侧栏显示为已分组
+        if (dir !== config.cwd) {
+          const attached = await moveSessionTo(sessionId, dir)
+          if (!attached.ok) log(`rebind attach failed (${convKey}): ${attached.reason}`)
+        }
         return { ok: true, sessionId, cwd: dir, moved: false, fallbackReason, previous: body?.previous || null }
       } catch (error) {
         return { ok: false, error: 'create failed: ' + (error instanceof Error ? error.message : String(error)) }
@@ -1114,6 +1148,8 @@ export function apply(ctx, rawConfig) {
   // instead of sessionController.follow() (which only yields step snapshots).
   const streams = new Map()          // sessionId -> convKey
   const agentSessions = new Map()    // agentId -> sessionId
+  // 已确认工作区的会话：自动分组对旧会话也要生效，但只搬家一次
+  const workspaceEnsured = new Set()
   // 段落分段：一段正文说完就立刻封口成一条消息，后面的正文另起一个气泡。
   // { n: 已封段数, delta: 本段累计的流式增量 }
   const streamSegs = new Map()       // sessionId -> { n, delta }
