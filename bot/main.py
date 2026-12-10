@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -1827,6 +1828,10 @@ class DSHBot(Client):
         if not resolved.is_file():
             # 目录被当成文件上传时会抛 Errno 13（Permission denied），这里提前挡住
             return None
+        name = resolved.name.lower()
+        if name == ".env" or name.startswith(".env.") or name in ("config.json", "state.json") or name.endswith(".pid"):
+            # 敏感文件即使在允许的根目录里也绝不外发
+            return None
         roots = list(self.config.send_file_roots)
         # 自动分区工作区默认在别的盘（如 D:\dsh-qqbot-temp），必须一并放行，
         # 否则模型写在那里的图/文件会被"outside SEND_FILE_ROOTS"挡掉。
@@ -2441,7 +2446,9 @@ class DSHBot(Client):
         entry = self.pending.get(conv_key)
         if entry is None:
             return
-        wait = min(self.config.debounce_s, max(0.05, self.config.debounce_max_s - (time.time() - entry.started)))
+        debounce_s = self.rt_int("debounce_ms", int(self.config.debounce_s * 1000)) / 1000.0
+        debounce_max_s = self.rt_int("debounce_max_ms", int(self.config.debounce_max_s * 1000)) / 1000.0
+        wait = min(debounce_s, max(0.05, debounce_max_s - (time.time() - entry.started)))
         try:
             await asyncio.sleep(wait)
         except asyncio.CancelledError:
@@ -2875,15 +2882,9 @@ class DSHBot(Client):
                 head = result.get("cursor", cursor)
                 events = result.get("events") or []
                 if isinstance(head, int) and isinstance(cursor, int) and head < cursor:
-                    # The plugin reloaded and its sequence restarted: everything in
-                    # this response belongs to the old ring buffer, so jumping to
-                    # the new head avoids re-sending replies that already went out.
-                    log.warning("bridge sequence reset (%s -> %s); skipping backlog", cursor, head)
-                    cursor = head
-                    self._save_cursor(cursor)
-                    continue
-                cursor = head
-                self._save_cursor(cursor)
+                    # 插件重载后序号重置：本次响应里的事件仍要处理完，
+                    # 处理完再把游标跳到新 head，不能直接丢弃整批。
+                    log.warning("bridge sequence reset (%s -> %s); adopting new head", cursor, head)
                 _heartbeat()
                 for event in events:
                     if event.get("type") in URGENT_EVENTS:
@@ -2895,6 +2896,9 @@ class DSHBot(Client):
                         continue
                     self._pull_failures = 0
                     await self._handle_event(event)
+                # 整批处理完才推进游标：中途异常时下次从旧游标重拉，不丢同批后续
+                cursor = head
+                self._save_cursor(cursor)
             except asyncio.CancelledError:
                 log.warning("pull loop cancelled; watchdog will restart it")
                 return
@@ -3285,12 +3289,17 @@ class DSHBot(Client):
         if not self.owner_openid:
             await self.send_text(conv_key, "还没认领主人，无法审批。")
             return
-        chosen = approval_id if approval_id in self.pending_approvals else None
-        if chosen is None:
+        if approval_id:
+            # 显式指定了 ID 就必须精确匹配：回退到「最新待审批」会批错操作
+            if approval_id not in self.pending_approvals:
+                await self.send_text(conv_key, "该审批已失效或不存在。")
+                return
+            chosen = approval_id
+        else:
             chosen = next(reversed(self.pending_approvals), None) if self.pending_approvals else None
-        if chosen is None:
-            await self.send_text(conv_key, "现在没有待审批的操作。")
-            return
+            if chosen is None:
+                await self.send_text(conv_key, "现在没有待审批的操作。")
+                return
         outcome = self.pending_approvals.pop(chosen, None) or {}
         tool_name = str(outcome.get("toolName") or "")
         try:
@@ -3904,6 +3913,9 @@ class DSHBot(Client):
             await self.send_text(conv_key, self.help_text())
             return
         if lowered in ("/分组", "/workspace", "/ws"):
+            if not is_owner:
+                await self.send_text(conv_key, "这条指令只有主人能用。")
+                return
             try:
                 result = await self.bridge.rebind(conv_key, self.rt_bool("auto_group", True), self.rt_str("auto_group_root", ""))
             except BridgeError as error:
@@ -3949,6 +3961,9 @@ class DSHBot(Client):
             if result.get("ok") and result.get("handled"):
                 return
         if lowered == "/pr" or lowered.startswith("/pr "):
+            if not is_owner:
+                await self.send_text(conv_key, "这条指令只有主人能用。")
+                return
             preset = text[3:].strip()
             try:
                 result = await self.bridge.permission(conv_key, preset or None)
@@ -4003,6 +4018,10 @@ class DSHBot(Client):
         )
 
     async def on_group_at_message_create(self, message: GroupMessage) -> None:
+        # QQ 网关会重投同一个事件：@ 专用入口也要按消息 ID 去重
+        if message.id and message.id in self._seen_ids:
+            log.info("duplicate group @ event ignored: %s", message.id)
+            return
         try:
             await self._handle_group_at(message)
         except Exception as error:  # noqa: BLE001 - one bad message must not kill dispatch
@@ -4244,16 +4263,7 @@ class DSHBot(Client):
         button_data = resolved.get("button_data") or data.get("button_data") or ""
         clicker = (interaction.user_openid or interaction.group_member_openid or "").strip()
         owner = (self.owner_openid or "").strip()
-        if owner and clicker and clicker.upper() != owner.upper():
-            # 点的人不是主人：QQ 会把这个 code 显示成「无权限操作」
-            log.warning(
-                "approval click rejected: clicker=%s owner=%s",
-                short_id(clicker),
-                short_id(owner),
-            )
-            await self._interaction_result(interaction, 4)
-            return
-        # 提问按钮必须在审批解析之前拦掉：它的 data 不是「允许/拒绝 <id>」
+        # 提问按钮先于主人校验处理：群成员也能点选项，且它的 data 不是「允许/拒绝 <id>」
         picked = str(button_data).strip().split()
         if len(picked) == 3 and picked[0] == "选择":
             question_id, raw_index = picked[1], picked[2]
@@ -4267,6 +4277,15 @@ class DSHBot(Client):
             except Exception as error:  # noqa: BLE001 - the question may have expired
                 log.warning("answer delivery failed: %s", error)
                 await self.send_text(conv_for_answer, "这个提问已经失效了（或插件还没重启加载 /answer）。")
+            return
+        if not clicker or (owner and clicker.upper() != owner.upper()):
+            # 审批/踢人必须能识别点击者且是主人本人；clicker 为空不再放行
+            log.warning(
+                "approval click rejected: clicker=%s owner=%s",
+                short_id(clicker),
+                short_id(owner),
+            )
+            await self._interaction_result(interaction, 4)
             return
         # 踢人二次确认：data 形如「踢人确认 <id> yes」/「踢人确认 <id> no」
         kick_hit = parse_kick_confirm(str(button_data))

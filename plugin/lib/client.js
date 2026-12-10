@@ -11,9 +11,19 @@ window.__ModuleLoader__.load({
 
     const React = require("react")
     const h = React.createElement
-    const PANEL = "http://127.0.0.1:39062"
+    // 端点不再写死：先用默认端口连上，/api/state 回来后按运行配置里的
+    // panel_port / bridge_url 校准（键在 bot/runtime_config.py 的 DEFAULTS 里）。
+    const DEFAULT_PANEL = "http://127.0.0.1:39062"
     // 安装器在宿主插件里（Node 侧），不在机器人面板
-    const BRIDGE = "http://127.0.0.1:39061"
+    const DEFAULT_BRIDGE = "http://127.0.0.1:39061"
+    let PANEL = DEFAULT_PANEL
+    let BRIDGE = DEFAULT_BRIDGE
+    function applyEndpoints(config) {
+      const port = Number(config && config.panel_port)
+      PANEL = Number.isInteger(port) && port > 0 && port < 65536 ? "http://127.0.0.1:" + port : DEFAULT_PANEL
+      const url = String((config && config.bridge_url) || "").trim().replace(/\/+$/, "")
+      BRIDGE = /^https?:\/\//.test(url) ? url : DEFAULT_BRIDGE
+    }
 
     const T = {
       page: { width: "100%", height: "100%", minHeight: 0, overflow: "auto", boxSizing: "border-box", padding: "24px clamp(16px,4vw,48px) 32px", color: "var(--dsw-alias-label-primary)", fontFamily: "var(--dsw-font-family, inherit)" },
@@ -246,13 +256,16 @@ window.__ModuleLoader__.load({
       const [pluginSettings, setPluginSettings] = React.useState(null)
       const [settingsNote, setSettingsNote] = React.useState("")
       const savePluginSetting = async function (key, next) {
+        const previous = pluginSettings
         const optimistic = Object.assign({}, pluginSettings || {}, { [key]: next })
         setPluginSettings(optimistic)
         try {
           const result = await bridgeSettings({ action: "write", patch: { [key]: next } })
           if (result && result.ok === true) { setPluginSettings(result.settings); setSettingsNote("") }
-          else { setSettingsNote("保存失败：" + ((result && result.error) || "未知错误")) }
+          else { setPluginSettings(previous); setSettingsNote("保存失败：" + ((result && result.error) || "未知错误")) }
         } catch (error) {
+          // 乐观态回滚：写失败/断网时开关回到写之前的值，而不是停在假成功上
+          setPluginSettings(previous)
           setSettingsNote("连不上宿主插件（39061），确认插件已加载")
         }
       }
@@ -261,7 +274,11 @@ window.__ModuleLoader__.load({
         return FALLBACK[key]
       }
       const load = React.useCallback(async function () {
-        try { setState(await call("/api/state")) } catch (error) { setState({ offline: true }) }
+        try {
+          const next = await call("/api/state")
+          applyEndpoints(next && next.config)
+          setState(next)
+        } catch (error) { setState({ offline: true }) }
       }, [call])
 
       React.useEffect(function () { load() }, [load])
@@ -292,9 +309,13 @@ window.__ModuleLoader__.load({
             const state = await installCall({ action: "status" })
             if (stop) return
             setInstall(state)
+            setInstallNote("")
             if (state.running === true) setTimeout(tick, 1000)
           } catch (error) {
-            if (!stop) setInstallNote("连不上宿主插件（39061），确认插件已加载")
+            if (stop) return
+            setInstallNote("连不上宿主插件（39061），确认插件已加载")
+            // 一次网络抖动不该永久停掉进度轮询：安装仍在跑就继续重试
+            if (installRunning) setTimeout(tick, 2000)
           }
         }
         void tick()
@@ -457,41 +478,6 @@ window.__ModuleLoader__.load({
         '[data-qq-scroll]::-webkit-scrollbar-thumb{background:rgba(120,130,145,0.55);border-radius:999px;border:2px solid transparent;background-clip:padding-box}',
         '[data-qq-scroll]::-webkit-scrollbar-thumb:hover{background:rgba(120,130,145,0.8);background-clip:padding-box}',
       ].join('')
-
-      function bucketPlan(range) {
-        const now = Math.floor(Date.now() / 1000)
-        if (range === "today") {
-          const midnight = new Date(now * 1000)
-          midnight.setHours(0, 0, 0, 0)
-          const start = Math.floor(midnight.getTime() / 1000)
-          return { start: start, step: 60, count: Math.min(1440, Math.ceil((now - start) / 60) + 1) }
-        }
-        if (range === "7d") {
-          const step = 30 * 60
-          const start = Math.floor((now - 7 * 86400) / step) * step
-          return { start: start, step: step, count: Math.ceil((now - start) / step) + 1 }
-        }
-        const start = Math.floor((now - 60 * 60) / 60) * 60
-        return { start: start, step: 60, count: 60 }
-      }
-
-      function buildSeries(raw, keys, range) {
-        const plan = bucketPlan(range)
-        const byTime = new Map()
-        ;(raw || []).forEach(function (row) {
-          const bucket = Math.floor(Number(row.t) / plan.step) * plan.step
-          const cell = byTime.get(bucket) || {}
-          keys.forEach(function (key) { cell[key] = (cell[key] || 0) + Number(row[key] || 0) })
-          byTime.set(bucket, cell)
-        })
-        return Array.from({ length: plan.count }, function (_, index) {
-          const t = plan.start + index * plan.step
-          const cell = byTime.get(t) || {}
-          const point = { t: t }
-          keys.forEach(function (key) { point[key] = Number(cell[key] || 0) })
-          return point
-        })
-      }
 
       function chartTick(tSec, spanSec) {
         const d = new Date(Number(tSec) * 1000)

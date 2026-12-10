@@ -29,3 +29,8 @@ notes.md
 # fap 里的群缓存也是运行态数据
 fap/groups.json
 fap/legacy/bot/groups.json
+
+# 运行态状态含 openid/PII，压缩包是发布产物，都不入库
+fap/legacy/bot/state.json
+fap/**/state.json
+*.zip

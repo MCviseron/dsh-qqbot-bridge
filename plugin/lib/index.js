@@ -476,6 +476,11 @@ export function apply(ctx, rawConfig) {
 
   /** Ask the bot owner, then translate the answer into an approval outcome. */
   const requestDecision = ({ approvalId, convKey, approvalTarget, toolName, reason, argumentPreview, signal }) => new Promise((resolveDecision) => {
+    // 已取消的审批不再发卡片
+    if (signal?.aborted === true) {
+      resolveDecision('cancelled')
+      return
+    }
     const settle = (outcome) => {
       clearTimeout(timer)
       signal?.removeEventListener?.('abort', onAbort)
@@ -488,9 +493,10 @@ export function apply(ctx, rawConfig) {
     }
     const timer = setTimeout(() => {
       if (!approvals.has(approvalId)) return
-      bridge.push({ type: 'notice', convKey, target: approvalTarget, text: `审批超时（${toolName}），已按拒绝处理。` })
-      log(`approval timeout: ${toolName}`)
-      settle('rejected')
+      const outcome = config.approvalDefault === 'allow' ? 'allowed-once' : 'rejected'
+      bridge.push({ type: 'notice', convKey, target: approvalTarget, text: `审批超时（${toolName}），已按${outcome === 'allowed-once' ? '放行' : '拒绝'}处理。` })
+      log(`approval timeout: ${toolName} → ${outcome}`)
+      settle(outcome)
     }, config.approvalTimeoutMs)
     const onAbort = () => finish('cancelled')
     approvals.set(approvalId, finish)
@@ -764,15 +770,15 @@ export function apply(ctx, rawConfig) {
             ...(config.reasoningEffort !== '' ? { reasoningEffort: config.reasoningEffort } : {}),
           })
           log(`model pinned for ${sessionId}: ${config.modelProvider}/${config.model} effort=${config.reasoningEffort || 'default'}`)
+          selected.add(sessionId)
         } catch (error) {
+          // 失败不记已处理：下一条消息重试
           log(`selectModel failed for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`)
         }
-        selected.add(sessionId)
       }
 
       // 人设随请求带过来；这个 Session 还没收到过就塞进提示词，之后不再重复
       const wantsPersona = typeof body?.persona === 'string' && body.persona.trim() !== '' && !personaSent.has(sessionId)
-      if (wantsPersona) personaSent.add(sessionId)
       const persona = wantsPersona ? body.persona : ''
       const content = [{ type: 'text', text: composePrompt({ text, convKey, senderName, isOwner: body?.isOwner === true, chime: body?.chime === true, quote, persona }) }]
       for (const image of images.slice(0, 4)) {
@@ -795,6 +801,8 @@ export function apply(ctx, rawConfig) {
       } finally {
         clearTimeout(timer)
       }
+      // 提示词没送出去就不算已发：失败时下次重试人设
+      if (wantsPersona) personaSent.add(sessionId)
       if (!looksLikePrompt(text)) remember(convKey, `${senderName || '群友'}: ${label}`)
       return { ok: true, sessionId, accepted: true }
     },
@@ -1172,13 +1180,11 @@ export function apply(ctx, rawConfig) {
     const frame = payload?.frame
     if (typeof agentId !== 'string' || agentId === '' || frame == null) return
 
-    let sessionId = agentSessions.get(agentId)
-    if (sessionId === undefined) {
-      const newest = [...streams.keys()].pop()
-      if (newest === undefined) return
-      agentSessions.set(agentId, newest)
-      sessionId = newest
-    }
+    // 既有约定 agent.id==session.id（同 user-questions 路由）：只接受"该 agent 本身就是
+    // 活跃流会话"的增量，其余直接跳过，绝不跨会话猜测。
+    const sessionId = agentSessions.get(agentId) ?? (streams.has(agentId) ? agentId : undefined)
+    if (sessionId === undefined) return
+    agentSessions.set(agentId, sessionId)
     const convKey = streams.get(sessionId)
     if (convKey === undefined) return
     if (frame.type !== 'chunk') return
@@ -1204,9 +1210,8 @@ export function apply(ctx, rawConfig) {
   ctx.on('session/event', (session, event) => {
     const sessionId = String(session?.id ?? '')
     if (sessionId === '') return
-    const convKey = store.convOf(sessionId)
-    if (convKey === undefined) return
     const data = event?.data ?? {}
+    // judge 会话不绑 store：收集必须在 convOf 早退之前，否则方案B永远超时
     if (judgeTexts.has(sessionId)) {
       if (event.type === 'assistant/message') {
         const t = textOf(data.message)
@@ -1221,6 +1226,8 @@ export function apply(ctx, rawConfig) {
       }
       return
     }
+    const convKey = store.convOf(sessionId)
+    if (convKey === undefined) return
     if (event.type === 'turn/start') {
       turns.set(sessionId, { texts: [], tools: [], turnId: `${Date.now().toString(36)}-${sessionId.slice(-6)}` })
       streamSegs.set(sessionId, { n: 0, delta: '' })

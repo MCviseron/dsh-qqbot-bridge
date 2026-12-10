@@ -106,7 +106,7 @@ DEFAULTS: Dict[str, Any] = {
     "appsecret": "",
 }
 
-SECRET_KEYS = {"appsecret"}
+SECRET_KEYS = {"appsecret", "bridge_token"}
 
 
 class RuntimeConfig:

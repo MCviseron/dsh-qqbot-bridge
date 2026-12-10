@@ -59,9 +59,14 @@ class BridgeClient:
                 body = await response.text()
                 if response.status != 200:
                     raise BridgeError(f"{method} {path} -> {response.status}: {body[:300]}")
-                return json.loads(body) if body.strip() else {}
+                try:
+                    return json.loads(body) if body.strip() else {}
+                except ValueError as error:
+                    raise BridgeError(f"{method} {path} returned invalid JSON: {body[:300]}") from error
         except aiohttp.ClientError as error:
             raise BridgeError(f"{method} {path} failed: {error}") from error
+        except asyncio.TimeoutError as error:
+            raise BridgeError(f"{method} {path} timed out: {error}") from error
 
     async def health(self) -> Dict[str, Any]:
         return await self._request("GET", "/health")
@@ -288,7 +293,18 @@ async def download_image(
                     if response.status != 200:
                         raw = b""
                         break
-                    raw = await response.read()
+                    if expected > max_bytes:
+                        print(f"[image] refusing {expected} bytes (limit {max_bytes})", flush=True)
+                        return None
+                    chunks = []
+                    size = 0
+                    async for chunk in response.content.iter_chunked(64 * 1024):
+                        size += len(chunk)
+                        if size > max_bytes:
+                            print(f"[image] refusing streamed body over {max_bytes} bytes", flush=True)
+                            return None
+                        chunks.append(chunk)
+                    raw = b"".join(chunks)
         except (aiohttp.ClientError, TimeoutError) as error:
             print(f"[image] download attempt {attempt} failed: {error}", flush=True)
             await asyncio.sleep(0.4 * attempt)

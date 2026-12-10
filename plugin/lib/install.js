@@ -347,11 +347,11 @@ export class Installer {
   }
 }
 
-/** 随包源码在哪：发布包里是 <plugin>/bot，开发仓库里是 <repo>/bot。 */
+/** 随包源码在哪：开发仓库里优先主源码 <repo>/bot，发布包里才是 <plugin>/bot（prepack 暂存副本可能过期）。 */
 export async function resolveSourceDir(pluginRoot) {
-  const packaged = resolve(pluginRoot, 'bot')
-  if (await exists(join(packaged, 'main.py'))) return packaged
   const dev = resolve(pluginRoot, '..', 'bot')
   if (await exists(join(dev, 'main.py'))) return dev
+  const packaged = resolve(pluginRoot, 'bot')
+  if (await exists(join(packaged, 'main.py'))) return packaged
   return packaged
 }

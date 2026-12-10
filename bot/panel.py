@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 import uuid
 
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 log = logging.getLogger("dsh-qq-bot.panel")
+_SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
 STICKER_DIR = Path(__file__).resolve().parent.parent / "assets" / "stickers"
 # 冻结"本进程启动时"的代码版本：磁盘 marker 可能已被刷新但进程没重启，
 # 用启动时读到的值才能识破"活着但跑旧代码"的 supervisor
@@ -213,6 +215,8 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         # options 可为空 = 自由问答（只发文字提示，用户直接回复答案）
         if conv_key == "" or question_id == "":
             return web.json_response({"ok": False, "error": "convKey/id required"}, status=400)
+        if not _SAFE_ID.fullmatch(question_id):
+            return web.json_response({"ok": False, "error": "bad id"}, status=400)
         # 面板跑在守护进程里，QQ 客户端在子进程里：用文件队列交给子进程发卡片
         outbox = Path("state") / "questions"
         outbox.mkdir(parents=True, exist_ok=True)
@@ -249,6 +253,8 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
                 status=400,
             )
         request_id = str((body or {}).get("id") or uuid.uuid4())
+        if not _SAFE_ID.fullmatch(request_id):
+            return web.json_response({"ok": False, "error": "bad id"}, status=400)
         outbox = Path("state") / "admin"
         outbox.mkdir(parents=True, exist_ok=True)
         target = outbox / f"{request_id}.json"
@@ -284,6 +290,8 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         allowed = Path(str(runtime.get("auto_group_root") or "")).expanduser().resolve()
         if path.strip() == "" or not target.exists():
             return web.json_response({"ok": False, "error": "no such folder"}, status=400)
+        if not target.is_dir():
+            return web.json_response({"ok": False, "error": "not a folder"}, status=400)
         if str(allowed) not in ("", ".", str(Path("."))):
             try:
                 target.relative_to(allowed)
@@ -291,7 +299,7 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
                 return web.json_response({"ok": False, "error": "outside auto_group_root"}, status=403)
         try:
             if os.name == "nt":
-                os.startfile(str(target))  # noqa: S606 - user-invoked
+                subprocess.Popen(["explorer.exe", str(target)])
             else:
                 subprocess.Popen(["xdg-open", str(target)])
         except Exception as error:
@@ -315,6 +323,8 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
     app.middlewares.append(cors)
     async def stickers(request: web.Request) -> web.Response:
         """List, upload, rename and delete the bot sticker pack."""
+        if not authorised(request):
+            return web.json_response({"ok": False, "error": "bad token"}, status=401)
         folder = Path(STICKER_DIR)
         folder.mkdir(parents=True, exist_ok=True)
 

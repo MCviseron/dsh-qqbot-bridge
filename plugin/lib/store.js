@@ -107,6 +107,10 @@ export class ConversationStore {
       this.#data.returns[convKey] = current
       if (this.#data.sessions[current] === convKey) delete this.#data.sessions[current]
     }
+    const previousOwner = this.#data.sessions[sessionId]
+    if (previousOwner !== undefined && previousOwner !== convKey) {
+      delete this.#data.conversations[previousOwner]
+    }
     this.#data.conversations[convKey] = sessionId
     this.#data.sessions[sessionId] = convKey
     await this.#flush()
