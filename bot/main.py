@@ -3905,7 +3905,7 @@ class DSHBot(Client):
             return
         if lowered in ("/分组", "/workspace", "/ws"):
             try:
-                result = await self.bridge.rebind(conv_key)
+                result = await self.bridge.rebind(conv_key, self.rt_bool("auto_group", True), self.rt_str("auto_group_root", ""))
             except BridgeError as error:
                 await self.send_text(conv_key, "创建分组失败：" + str(error))
                 return
@@ -4142,7 +4142,7 @@ class DSHBot(Client):
             return
         if lowered in ("/分组", "/workspace", "/ws"):
             try:
-                result = await self.bridge.rebind(conv_key)
+                result = await self.bridge.rebind(conv_key, self.rt_bool("auto_group", True), self.rt_str("auto_group_root", ""))
             except BridgeError as error:
                 await self.send_text(conv_key, "创建分组失败：" + str(error))
                 return

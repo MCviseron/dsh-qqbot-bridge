@@ -135,9 +135,11 @@ class BridgeClient:
         """Execute one DSH slash command through the official command runtime."""
         return await self._request("POST", "/command", payload={"convKey": conv_key, "line": line})
 
-    async def rebind(self, conv_key: str) -> Dict[str, Any]:
+    async def rebind(self, conv_key: str, auto_group: bool = True, auto_group_root: str = "") -> Dict[str, Any]:
         """Re-create the DSH session for one conversation (used by /分组)."""
-        return await self._request("POST", "/rebind", payload={"convKey": conv_key})
+        return await self._request("POST", "/rebind", payload={
+            "convKey": conv_key, "auto_group": bool(auto_group), "auto_group_root": auto_group_root,
+        })
 
     async def permission(self, conv_key: str, preset: Optional[str] = None) -> Dict[str, Any]:
         """Read or switch the DSH permission preset for one conversation."""

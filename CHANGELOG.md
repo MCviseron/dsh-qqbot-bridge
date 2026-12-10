@@ -19,6 +19,17 @@
 
 - （暂无）
 
+## [0.6.7] - 2026-12-09
+
+### 修复
+
+- **自动分组不生效/目录被换**：面板写的是 bot 的 `auto_group`/`auto_group_root`（snake），但插件入站读 camel `autoGroup`/`autoGroupRoot`、`/分组` 的 rebind 只发 convKey——两条路径都拿不到面板设置，退回插件自身 config，导致开关开却不分组、或落到默认 auto-group 目录。现统一：rebind 携带 `auto_group`/`auto_group_root`；插件三处创建/重绑同时接受 snake+camel；自动与手动共用 `workspaceFor`。
+- **目录语义对齐目标**：开关开+已填根目录→会话创建即在该根目录下按会话建子目录；开关开+未填根目录→落默认目录；开关关→不分组（默认目录）。不再事后迁移打补丁。
+
+### 测试
+
+- 新增 `plugin/test/autogroup.test.mjs`：开+已填目录→根下子目录、开+未填→默认、关→默认；已挂 CI。
+
 ## [0.6.6] - 2026-12-09
 
 ### 修复

@@ -258,7 +258,9 @@ export function apply(ctx, rawConfig) {
   const workspaceFor = async (convKey, overrides) => {
     const enabled = overrides?.autoGroup === undefined ? config.autoGroup === true : overrides.autoGroup === true
     if (!enabled) return config.cwd
-    const root = String(overrides?.autoGroupRoot || config.autoGroupRoot || join(config.dataDir, 'auto-group'))
+    const root = String(overrides?.autoGroupRoot ?? config.autoGroupRoot ?? '').trim()
+    // 开关开但未填根分组目录 → 落默认目录；填了才按会话建子目录
+    if (root === '') return config.cwd
     const name = convKey.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'qq'
     // 配置的根建不出来（盘符不存在、无权限）就退到数据目录，再不行才回落 cwd：
     // 一路退回 cwd 会让所有会话挤进仓库根，且 auto_group_root 写死盘符时必然踩到。
@@ -718,7 +720,7 @@ export function apply(ctx, rawConfig) {
       let sessionId = store.sessionOf(convKey)
       let freshSession = false
       if (sessionId === undefined) {
-        const created = await sessionController.create({ cwd: await workspaceFor(convKey, { autoGroup: body?.autoGroup, autoGroupRoot: body?.autoGroupRoot }) })
+        const created = await sessionController.create({ cwd: await workspaceFor(convKey, { autoGroup: body?.autoGroup ?? body?.auto_group, autoGroupRoot: body?.autoGroupRoot ?? body?.auto_group_root }) })
         sessionId = String(created.sessionId)
         freshSession = true
         log(`session created: ${convKey} → ${sessionId}`)
@@ -777,7 +779,7 @@ export function apply(ctx, rawConfig) {
       if (convKey === '') return { ok: false, error: 'convKey required' }
       const sessionController = host.sessionController
       if (sessionController === undefined) return { ok: false, error: 'sessionController unavailable' }
-      const dir = await workspaceFor(convKey, { autoGroup: body?.autoGroup, autoGroupRoot: body?.autoGroupRoot })
+      const dir = await workspaceFor(convKey, { autoGroup: body?.autoGroup ?? body?.auto_group, autoGroupRoot: body?.autoGroupRoot ?? body?.auto_group_root })
       const existing = store.sessionOf(convKey)
       let fallbackReason = ""
       if (existing !== undefined) {
@@ -898,7 +900,7 @@ export function apply(ctx, rawConfig) {
         // 否则 /pr 没法把命令投递进去。
         try {
           const created = await sessionController.create({
-            cwd: await workspaceFor(convKey, { autoGroup: body?.autoGroup, autoGroupRoot: body?.autoGroupRoot }),
+            cwd: await workspaceFor(convKey, { autoGroup: body?.autoGroup ?? body?.auto_group, autoGroupRoot: body?.autoGroupRoot ?? body?.auto_group_root }),
           })
           sessionId = String(created.sessionId)
           await store.bind(convKey, sessionId, typeof body?.approvalTarget === 'string' ? body.approvalTarget : undefined)
