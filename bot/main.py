@@ -2093,6 +2093,7 @@ class DSHBot(Client):
         task = asyncio.create_task(runner())
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+        return task
 
     async def _dispatch_files(self, conv_key: str, text: str) -> str:
         """Send [[send_file: path]] / [[sticker: name]] payloads, return the rest."""
@@ -3013,10 +3014,17 @@ class DSHBot(Client):
                 self._bump("judge_spoke")
                 self._bump_judge_daily(conv_key, "spoke")
             had_media = bool(SEND_FILE_MARK.search(text) or STICKER_MARK.search(text))
-            self._spawn_files(conv_key, text)
+            # 先发文件、再发正文：媒体消息会打断开放中的流式帧，
+            # 所以这轮若有文件就先发完，正文（含流式收尾）随后再出。
+            media_task = self._spawn_files(conv_key, text)
             text = STICKER_MARK.sub("", SEND_FILE_MARK.sub("", text)).strip()
             if had_media and not text:
                 # 文件本身就是这轮的全部内容，不必再说"没有文字输出"
+                if media_task is not None:
+                    try:
+                        await media_task
+                    except Exception as error:  # noqa: BLE001
+                        log.warning("media send failed: %s", error)
                 await self._drain_queued(conv_key)
                 return
             if not text:
@@ -3033,6 +3041,11 @@ class DSHBot(Client):
             if not hasattr(self, "_reply_texts"):
                 self._reply_texts = {}
             self._reply_texts[conv_key] = text
+            if media_task is not None:
+                try:
+                    await media_task
+                except Exception as error:  # noqa: BLE001 - 发文件失败不能吞掉正文
+                    log.warning("media send before text failed: %s", error)
             await self.send_text(conv_key, text)
             self._bot_spoke_at[conv_key] = time.time()
             if not had_media:
