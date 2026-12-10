@@ -56,7 +56,7 @@
 ```bash
 cd plugin && npm publish        # 需要 npm 凭据
 ```
-然后在 profile 里 `npm i dsh-qq-bridge`（或 `plugin_manager install_bundle`），并在 `cordis.patch.yml` 加同样的条目，重启 DSH。
+然后在 profile 里 `npm i @mcviseron/dsh-qq-bridge`（CI 发布的是作用域包；本地 link 安装仍用裸名 `dsh-qq-bridge`），并在 `cordis.patch.yml` 加同样的条目，重启 DSH。
 
 > 只有插件、不装 bot 时：插件会一直等待没有人推消息，功能等于空转。
 

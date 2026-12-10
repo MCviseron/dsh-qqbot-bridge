@@ -15,5 +15,5 @@
         token: ''
         cwd: ''
         statePath: ''
-        approvalTimeoutMs: 180000
+        approvalTimeoutMs: 150000
         approvalDefault: 'reject'

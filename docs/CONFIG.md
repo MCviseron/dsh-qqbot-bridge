@@ -50,11 +50,11 @@
 ### 群聊节奏
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `chatter_batch` | `5` | 攒够几条群消息触发一次“要不要插话”的判断 |
-| `chatter_max_s` | `60` | 最长等待多久强制判断一次 |
-| `chatter_cooldown_s` | `90` | 判断后冷却，避免刷屏 |
+| `chatter_batch` | `8` | 攒够几条群消息触发一次“要不要插话”的判断 |
+| `chatter_max_s` | `120` | 最长等待多久强制判断一次 |
+| `chatter_cooldown_s` | `45` | 判断后冷却，避免刷屏 |
 | `bot_say_memory_s` | `300` | “我刚说过什么”的记忆窗口 |
-| `quiet_hours` | `23:30-07:00` | 静默时段（@ 仍会回） |
+| `quiet_hours` | 空（不静默） | 静默时段（@ 仍会回），格式 `HH:MM-HH:MM` |
 | `stuck_turn_s` | `180` | 回合卡死判定，超过就把队列放开 |
 
 ### 流式（平台仅在单聊支持）
@@ -63,6 +63,7 @@
 | `stream_enabled` | `true` | 私聊流式输出 |
 | `stream_mode` | `api` | `api`=`stream_messages`（官方契约，需 `api.sgroup.qq.com`）；`messages` 已废弃 |
 | `stream_interval_ms` | `500` | 帧间隔，官方建议 ≥400ms |
+| `stream_min_chars` | `14` | 少于此长度的增量先攒着，避免碎帧 |
 
 ### 引用消息
 | 键 | 默认 | 说明 |
@@ -76,7 +77,7 @@
 |---|---|---|
 | `max_chars` | `1600` | 单条最大字数 |
 | `image_max_mb` / `image_cache_s` | `10` / `120` | 图片大小上限 / 复用窗口 |
-| `rate_limit_per_hour` | `60` | 每会话每小时消息上限（0=不限） |
+| `rate_limit_per_hour` | `0` | 每会话每小时消息上限（0=不限） |
 | `group_allowlist` / `c2c_allowlist` | 空 | 白名单 openid，逗号分隔，空=全部 |
 | `bot_aliases` | `蓝色大肥鱼,大肥鱼,机器人,DSH,dsh` | 群里被叫到的别名 |
 | `bridge_url` / `bridge_token` | 空 | 覆盖 `.env` 里的桥地址/令牌 |
@@ -97,7 +98,7 @@
 | `token` | `''` | 请求头 `x-bridge-token`，**生产必须设置** |
 | `cwd` | `process.cwd()` | 新建 Session 的工作目录 |
 | `statePath` | 系统临时目录 | 会话映射持久化 |
-| `approvalTimeoutMs` | `300000` | 审批超时（超时按拒绝） |
+| `approvalTimeoutMs` | `150000` | 审批超时；超时动作由 `approvalDefault`（默认 `reject`）决定 |
 | `contextLines` | `12` | 群聊滚动上下文行数 |
 | `modelProvider` / `model` / `reasoningEffort` | 空 | 固定桥接会话使用的模型 |
 | `autoStartBot` | `true` | 插件启动时顺带拉起 `bot/main.py --supervise` |

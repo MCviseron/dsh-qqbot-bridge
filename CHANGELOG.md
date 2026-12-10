@@ -13,11 +13,50 @@
 
 ---
 
-## [未发布]
+## [0.6.9] - 2026-12-11
 
-### 新增
+### 安全
 
-- （暂无）
+按只读审计报告修复主链路安全缺口（设计项不动：回环免 token、CORS、首条私聊认领主人、fap 预发布框架）。
+
+- **H-02 面板请求 ID 路径穿越**：`state/questions/{id}.json`、`state/admin/{id}.json` 的 id 现做 `[A-Za-z0-9_-]+` 全匹配校验，非法即 400，无法再用 `../` 覆盖 `config.json`。
+- **H-03 打开文件夹可执行任意文件**：`/api/open-folder` 仅接受目录（`is_dir()`），Windows 改走 `explorer.exe` 打开目录，不再对 `.bat/.py` 等关联文件调用 `os.startfile`。
+- **H-01 令牌泄露与面板路由漏鉴权**：`bridge_token` 加入 `SECRET_KEYS`，`/api/state` 快照中已脱敏；`/api/stickers` 补上 `authorised()` 校验。
+- **H-08 敏感文件可被外发**：`_allowed_file()` 在根目录校验前先拒绝 `.env`、`.env.*`、`config.json`、`state.json`、`*.pid`。
+- **H-07 群友可改共享会话**：`/分组`、`/pr` 增加主人门槛（原先在 owner 校验之前执行）。
+- **M-01/M-04 审批点击者校验与提问误拦**：clicker 为空不再放行；「选择」提问分支前移到主人校验之前，群成员可正常点选项。
+
+### 修复
+
+- **H-11 默认配置下 NameError 自锁**：`bot/main.py` 补 `import random`（自动表情用到 `random.random()`），避免第二次触发时异常中断队列排空。
+- **H-05 审批 ID 无效时改批最新项**：显式 ID 不在待审批列表时回复「该审批已失效或不存在。」，不再回退到最新一条，杜绝误批。
+- **H-10 方案 B 判断会话永远超时**：judge 的文本收集分支移到 `store.convOf()` 早退之前，未绑定 store 的判断会话也能在 `turn/end` 结算。
+- **H-12 流式跨会话串流**：未映射 agent 不再 `pop()` 猜测最新流，改用既有约定 `agent.id == session.id` 的权威映射，其余直接跳过。
+- **H-13 `/switch` 双重绑定**：`store.switchTo()` 写入新映射前清除目标 Session 原有的反向映射。
+- **H-14 游标先落盘后处理导致丢事件**：改为整批处理完再推进游标；插件序号重置时不再丢弃响应内事件。
+- **M-10 群 @ 入口无去重**：补消息 ID 去重，网关重投不再重复执行。
+- **M-18/M-09 错误处理**：桥接 200 非法 JSON 与非 `ClientError` 超时统一包装为 `BridgeError`；`/api/state` 等内部错误不再静默。
+- **M-21 已取消审批仍发卡片**：入口检查 `signal.aborted`，取消直接 `cancelled` 且不推卡片；超时按 `approvalDefault` 决策。
+- **M-23 `tools/kill-bot.ps1` 双重缺陷**：循环变量改名（原 `$pid` 是只读自动变量，赋值静默失败），并改为按本仓库 `bot/main.py` 精确匹配，不再误杀无关进程。
+- **L-01 去抖配置不生效**：`_flush()` 改读运行时 `debounce_ms`/`debounce_max_ms`。
+- **L-02 失败被记已处理**：`selectModel`/`persona` 失败不再加入已处理集合，下条消息重试。
+- **L-03 仪表盘死代码**：删除未调用的 `bucketPlan`/`buildSeries`。
+- **M-19 端口硬编码**：客户端从 `/api/state` 读取 `panel_port`/`bridge_url` 校准端点，保留默认值。
+- **M-20 乐观态不回滚/轮询一次错误永久停**：设置保存失败回滚；安装轮询在错误后继续。
+- **L-05 `run-bot.bat`**：修正 `pythonw.exe` 探测（原查 bot 目录恒 false），conda 路径不再硬编码。
+- **L-07 一键安装可能装旧代码**：`resolveSourceDir()` 优先主源码 `bot/`，回退发布副本。
+- **M-08 图片先全量读入再限长**：改为流式累计，超限即中止。
+- **流式被媒体打断**：发文件/表情/审批前先闭合本会话开放流（`_seal_stream_before_send`），避免平台「同一用户仅一个开放流」把帧卡在旧内容。
+
+### 仓库
+
+- `git rm --cached` 移除 `fap/legacy/bot/state.json`（含真实 openid）与 `dsh-qqbot-main.zip`；`.gitignore` 补 `fap/**/state.json`、`*.zip`。
+
+### 测试
+
+- 新增 `bot/test_audit_main.py`、`bot/test_audit_panel.py`、`plugin/test/audit-plugin.test.mjs`，并在 CI 挂载 `test/refresh.test.mjs`、`test/autogroup.test.mjs`。
+- 全套 21 个套件（bot 14 + plugin 7）全绿。
+
 
 ## [0.6.8] - 2026-12-10
 
