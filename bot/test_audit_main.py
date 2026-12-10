@@ -126,6 +126,7 @@ def make_bot(config=None):
     bot._rate = {}
     bot._decided = {}
     bot._pending_questions = {}
+    bot._streams = {}
     bot._role_probe_failed_at = 0.0
     bot._msg_seq = 0
     bot._acks = {}
@@ -271,6 +272,39 @@ async def run_cases():
     check("L-01 去抖读取rt debounce_ms/debounce_max_ms",
           "debounce_ms" in bot.rt.int_keys and "debounce_max_ms" in bot.rt.int_keys and submitted == ["hi"],
           (bot.rt.int_keys, submitted))
+
+
+    # 流式闭合后再发媒体/审批：平台同一用户只允许一个开放流，媒体消息会打断帧
+    bot = make_bot()
+    closed = []
+    bot._streams["c2c:X"] = {"text": "t", "index": 1, "stream_msg_id": "m"}
+    async def fake_close(conv_key):
+        closed.append(conv_key)
+        bot._streams.pop(conv_key, None)
+        return True
+    bot._close_stream = fake_close
+    await bot._seal_stream_before_send("c2c:X")
+    check("媒体发送前先闭合开放流", closed == ["c2c:X"] and "c2c:X" not in bot._streams, closed)
+
+    bot = make_bot()
+    closed = []
+    bot._streams["c2c:Y"] = {"text": "t", "index": 1, "stream_msg_id": "m"}
+    async def fake_close2(conv_key):
+        closed.append(conv_key)
+        bot._streams.pop(conv_key, None)
+        return True
+    bot._close_stream = fake_close2
+    await bot._seal_stream_before_send("c2c:Y")
+    check("审批卡片发送前先闭合开放流", closed == ["c2c:Y"], closed)
+
+    bot = make_bot()
+    closed = []
+    async def fake_close3(conv_key):
+        closed.append(conv_key)
+        return True
+    bot._close_stream = fake_close3
+    await bot._seal_stream_before_send("c2c:NONE")
+    check("没有开放流时不空调用闭合", closed == [], closed)
 
     print("ALL PASS" if not failures else f"{len(failures)} FAILED: {failures}")
     return 0 if not failures else 1

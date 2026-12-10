@@ -2062,6 +2062,15 @@ class DSHBot(Client):
         log.info("sent file %s (type=%s) to %s", Path(path).name, file_type, target.conv_key)
         return True
 
+    async def _seal_stream_before_send(self, conv_key: str) -> None:
+        """Close an open stream first: a media/approval message interrupts it."""
+        if conv_key not in self._streams:
+            return
+        try:
+            await self._close_stream(conv_key)
+        except Exception as error:  # noqa: BLE001 - sealing is best effort
+            log.warning("stream seal before send failed: %s", error)
+
     def _spawn_files(self, conv_key: str, text: str) -> None:
         """Send media off the pull loop.
 
@@ -2074,6 +2083,9 @@ class DSHBot(Client):
 
         async def runner() -> None:
             try:
+                # 平台同一用户只允许一个开放流：媒体消息会打断正在流的帧，
+                # 表现为流停在旧内容上。所以发送前先把本会话的流闭合。
+                await self._seal_stream_before_send(conv_key)
                 await self._dispatch_files(conv_key, text)
             except Exception as error:  # noqa: BLE001 - never kill the loop
                 log.exception("file dispatch failed: %s", error)
@@ -3031,6 +3043,8 @@ class DSHBot(Client):
             await self._handle_stream(event)
             return
         if kind == "approval":
+            # 审批卡片会打断流式帧：先闭合本会话的流再发
+            await self._seal_stream_before_send(str(event.get("convKey") or ""))
             await self._deliver_approval(event)
             return
         if kind == "notice":
