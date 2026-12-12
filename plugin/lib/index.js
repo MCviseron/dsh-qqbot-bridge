@@ -1199,7 +1199,7 @@ export function apply(ctx, rawConfig) {
       text: chunk.text,
       final: false,
     })
-  })
+  }, { global: true })
 
   // Independent judge sessions (Plan B): one per conversation, no shared history.
   const judgeTexts = new Map()     // sessionId -> collected assistant text
@@ -1207,6 +1207,8 @@ export function apply(ctx, rawConfig) {
   const judgeSessions = new Map()  // convKey  -> sessionId
 
   // Capture each finished turn so the bot can answer the QQ message.
+  // 官方契约：session/event 按会话作用域派发，根作用域监听不带 global 收不到
+  // （参考 @tencent-connect/dsh-qqbot lib/gateway/bootstrap.js:122-126）。
   ctx.on('session/event', (session, event) => {
     const sessionId = String(session?.id ?? '')
     if (sessionId === '') return
@@ -1297,7 +1299,7 @@ export function apply(ctx, rawConfig) {
         reason,
       })
     }
-  })
+  }, { global: true })
 
   // Route approvals of bridged Sessions to their owner FIRST: the Web GUI also
   // answers approvals, and only a prepended listener wins that waterfall.

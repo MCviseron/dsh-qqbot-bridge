@@ -13,6 +13,16 @@
 
 ---
 
+## [0.6.10] - 2026-12-12
+
+### 修复（DSH 契约兼容）
+
+- **`session/event` 与 `agent/assistant-stream` 缺少 `{ global: true }`**：DSH 的 `session/event` 按会话作用域派发，`agent/assistant-stream` 按 agent 作用域派发，根作用域监听器**不带 `global` 会被过滤**。对照官方同类实现 `@tencent-connect/dsh-qqbot`（`lib/gateway/bootstrap.js:122-136`，注释明确写「根作用域监听不带 global 收不到」「同 approval/request」）确认，本插件此前两处注册均未带该选项，属潜在丢事件风险（尤其桌面恢复出来的会话、主动回合的 `user/message`）。两处已补 `{ global: true }`；`approval/request` 原本已带 `global+prepend`，未变。
+
+### 测试
+
+- 全套 21 个套件复跑全绿（bot 14 + check_await、plugin 7）。
+
 ## [0.6.9] - 2026-12-11
 
 ### 安全

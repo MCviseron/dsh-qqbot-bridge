@@ -1,7 +1,7 @@
-{
+﻿{
   "name": "dsh-qq-bridge",
-  "version": "0.6.9",
-  "description": "DeepSeek Harness plugin: bridge QQ conversations (driven by an external viseron-botpy bot) to DSH sessions — injects user messages, captures assistant replies, streams C2C answers, and relays tool approvals to the bot owner.",
+  "version": "0.6.10",
+  "description": "DeepSeek Harness plugin: bridge QQ conversations (driven by an external viseron-botpy bot) to DSH sessions 鈥?injects user messages, captures assistant replies, streams C2C answers, and relays tool approvals to the bot owner.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "lib/index.js",
