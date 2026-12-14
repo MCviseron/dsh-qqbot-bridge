@@ -35,6 +35,8 @@
 | `enabled` | `true` | 总开关，关掉后私聊/群聊都不响应 |
 | `c2c_enabled` / `group_enabled` | `true` | 单聊 / 群聊单独的开关 |
 | `group_full_mode` | `true` | 群全量消息（需平台审核通过） |
+| `group_at_only` | `false` | **仅接收@消息**：开 = 不带 @ 的普通发言一律丢弃（点名/别名也不算），指令不受影响 |
+| `group_at_cmd_only` | 跟随 `group_at_only` | **仅接收@指令**：开 = 没 @ 就发出的 `/指令` 不再识别；普通发言不受影响。老配置只开了 `group_at_only` 时按 true 迁移，行为不变 |
 | `md_auto` | `true` | 回复像 Markdown 时用 `msg_type=2` 发送 |
 | `capture_enabled` | `true` | 允许 `/截图`、`/窗口` |
 | `desired_running` | `true` | 守护进程是否应保持机器人运行（`--stop` 会置 false） |

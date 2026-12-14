@@ -139,7 +139,8 @@ window.__ModuleLoader__.load({
       c2c_enabled: ["私聊响应", ""],
       group_enabled: ["群聊响应", ""],
       group_full_mode: ["群全量消息", "需在开放平台开启全量接收"],
-      group_at_only: ["群聊只处理 @ 我的消息", "开启后群里的普通发言一律丢弃（仅在拿到全量消息时才需要）"],
+      group_at_only: ["仅接收@消息", "打开后，不带 @ 的普通发言一律丢弃；只有 @ 了机器人的消息才进入后续处理（指令不受这个开关影响）"],
+      group_at_cmd_only: ["仅接收@指令", "打开后，没有 @ 机器人就发出的斜杠指令不再被识别、不再响应（普通发言不受这个开关影响）"],
       md_auto: ["Markdown 自动发送", "回复像 Markdown 时用 msg_type=2"],
       stream_enabled: ["流式输出（仅私聊）", "平台只在单聊支持流式"],
       ack_enabled: ["“还在处理”占位提示", "会打断流式输出，默认关"],
@@ -155,7 +156,7 @@ window.__ModuleLoader__.load({
       quote_probe: ["引用探测（调试）", "把引用原文与来源打印到日志，排查问题时才需要"],
     }
 
-    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","quote_probe"]
+    const SWITCHES = ["enabled","c2c_enabled","group_enabled","group_full_mode","group_at_only","group_at_cmd_only","md_auto","stream_enabled","ack_enabled","quote_enabled","capture_enabled","auto_group","approval_inline_redraw","kick_confirm","interject_hook_only","judge_score_output","quote_probe"]
       .map(function (key) { return [key, LABELS[key][0], LABELS[key][1]] })
 
     // 静默时段：开始/结束时间 + 最右侧开关，并实时显示"当前是否静默、下次切换"
@@ -426,6 +427,8 @@ window.__ModuleLoader__.load({
       // 没有兜底就会显示成"开关关闭 + 输入框空白"，看起来像坏了。
       const FALLBACK = {
         sticker_auto: true, sticker_probability: 0.35, sticker_min_gap: 2, sticker_recent: 5, sticker_blacklist: "",
+        // 旧机器人进程的 config 里没有这个键：先按「仅@消息」的当前值兜底，升级后语义一致
+        group_at_cmd_only: state.config && state.config.group_at_only === true,
         takeoverAllSessions: false, questionChannel: false, approvalTimeoutMs: 150000,
       }
       const value = function (key) {

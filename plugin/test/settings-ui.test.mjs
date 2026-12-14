@@ -27,6 +27,11 @@ for (const key of ['sticker_auto', 'sticker_probability', 'sticker_min_gap', 'st
   check(fallback.includes(key), 'FALLBACK 覆盖 ' + key + '（旧机器人进程下也不会显示空白/关闭）')
 }
 
+// 群聊的两个过滤开关：都要能独立切换、都要能读回（旧进程下也不能显示成关着）
+check(switches.includes('group_at_only'), 'SWITCHES 含 group_at_only（仅接收@消息）')
+check(switches.includes('group_at_cmd_only'), 'SWITCHES 含 group_at_cmd_only（仅接收@指令）')
+check(fallback.includes('group_at_cmd_only'), 'FALLBACK 覆盖 group_at_cmd_only')
+
 check(!switches.includes('takeoverAllSessions'), 'SWITCHES 不含 takeoverAllSessions（接管开关必须在自己分区）')
 check(fallback.includes('takeoverAllSessions'), 'FALLBACK 覆盖 takeoverAllSessions')
 check(fallback.includes('questionChannel'), 'FALLBACK 覆盖 questionChannel')

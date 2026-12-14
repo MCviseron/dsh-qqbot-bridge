@@ -113,6 +113,44 @@ SEND_FILE_MARK = re.compile(r"\[\[(?:send_file|send_image|发送文件|发图)\s
 STREAM_HOLD_RE = re.compile(r"\[\[[^\]]*$")
 
 
+def effective_cmd_only(rt, at_only: bool) -> bool:
+    """「仅接收@指令」的生效值。
+
+    新键从没写过（None / 缺失）时按旧的 group_at_only 迁移：
+    老版本里 at-only 同时挡住普通发言和未 @ 的指令，升级后要保持一致，不能静默放行。
+    """
+    if rt is None:
+        return at_only
+    try:
+        raw = rt.get("group_at_cmd_only")
+    except Exception:  # noqa: BLE001 - 老桩没有 get() 时按迁移值走
+        return at_only
+    if raw is None:
+        return at_only
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+def group_filter_decision(mentioned: bool, named: bool, commanded: bool, at_only: bool, cmd_only: bool) -> str:
+    """群聊消息该走哪条分支。
+
+    mentioned: 真的 @ 了机器人；named: 文本里点名/命中别名；commanded: 以 / 开头的指令。
+    at_only : 「仅接收 @ 消息」—— 只管普通发言，不管指令。
+    cmd_only: 「仅接收 @ 指令」—— 只管指令，不管普通发言。
+    返回 'command'（走指令路径）、'addressed'（被叫到）、'chatter'（走插话判断）、'drop'（丢弃）。
+    """
+    if commanded:
+        # 指令只看 cmd_only：没 @ 就忽略（@ 的指令照常识别）
+        if cmd_only and not mentioned:
+            return "drop"
+        return "command"
+    # 普通发言只看 at_only：没 @ 就丢弃（@ 的消息照常进入后续处理）
+    if at_only and not mentioned:
+        return "drop"
+    if mentioned or named:
+        return "addressed"
+    return "chatter"
+
 def clean_marks(text: str) -> str:
     """去掉控制标记（[[join:N]] / [NO_REPLY] / [[send_file:…]] / [[sticker:…]]）与末尾未完成的标记。"""
     out = str(text or "")
@@ -4118,11 +4156,16 @@ class DSHBot(Client):
             named = self.addresses_bot(text)
             commanded = text.startswith("/")
             at_only = self.rt_bool("group_at_only", False)
-            if at_only is True and not mentioned:
-                # at-only：别名/关键词、以及斜杠命令都不算被叫到，只有真 @ 才放行
-                log.info("group chat ignored (at-only mode, named=%s cmd=%s)", named, commanded)
+            # 新键没配过（None）时按旧配置迁移：老的「仅@」同时管消息和指令，语义不变。
+            cmd_only = effective_cmd_only(self.rt, at_only)
+            decision = group_filter_decision(mentioned, named, commanded, at_only, cmd_only)
+            if decision == "drop":
+                log.info(
+                    "group message dropped (at_only=%s cmd_only=%s mention=%s name=%s cmd=%s)",
+                    at_only, cmd_only, mentioned, named, commanded,
+                )
                 return
-            if mentioned or named or commanded:
+            if decision in ("command", "addressed"):
                 self._addressed_at[conv_key] = time.time()
                 stale = self.chatter.pop(conv_key, None)
                 if stale is not None and stale.timer is not None:

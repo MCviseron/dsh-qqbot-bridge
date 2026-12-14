@@ -64,6 +64,8 @@ DEFAULTS: Dict[str, Any] = {
     "group_mode": "A",
     # 群聊获取范围：true = 本端只处理 @/点名/命令，其余群消息丢弃
     "group_at_only": False,
+    # 只接收「@ 了的指令」：true = 未 @ 的斜杠指令一律忽略（None = 没配过，按 group_at_only 迁移）
+    "group_at_cmd_only": None,
     # 静默时段（晚间闲聊不回）：开关 + 时间段
     "quiet_enabled": True,
     # 审批决定后重发“已处理”卡片（关掉则只发一行文字确认）
@@ -134,6 +136,10 @@ class RuntimeConfig:
             return False
         data = dict(DEFAULTS)
         data.update({key: value for key, value in parsed.items() if key in DEFAULTS})
+        # 迁移：老配置只有 group_at_only，新键没写过（None）→ 沿用旧值，
+        # 这样面板读回来就是真实生效的开关，而不是"看起来关着其实开着"。
+        if data.get("group_at_cmd_only") is None:
+            data["group_at_cmd_only"] = bool(data.get("group_at_only"))
         self._data = data
         self._mtime = mtime
         return True
