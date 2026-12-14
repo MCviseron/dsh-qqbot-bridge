@@ -330,6 +330,31 @@ export function apply(ctx, rawConfig) {
     }
   }
 
+  const serviceOf = (name) => {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get(name) : undefined
+    } catch (error) {
+      return undefined
+    }
+  }
+
+  const samePath = (left, right) => {
+    if (left === undefined || right === undefined || left === '' || right === '') return false
+    return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+  }
+
+  // 这个会话当前挂在哪个 workspace（返回其目录）；读不到就当未分组。
+  const workspacePathOfSession = (sessionId) => {
+    const registry = serviceOf('workspaceRegistry')
+    if (registry === undefined || typeof registry.list !== 'function') return undefined
+    try {
+      for (const workspace of registry.list()) {
+        const ids = Array.isArray(workspace.sessionIds) ? [...workspace.sessionIds].map(String) : []
+        if (ids.includes(String(sessionId))) return typeof workspace.path === 'string' ? workspace.path : undefined
+      }
+    } catch (error) { /* 读不到就当未分组 */ }
+    return undefined
+  }
   // 提问通道：pending 表 + QQ 卡片投递（单题单选；多题/多选下一步）
   const questionPending = new Map()
   const sessionToConv = new Map()
@@ -760,14 +785,22 @@ export function apply(ctx, rawConfig) {
         // 自动分组对"已绑定的旧会话"同样生效：复用 /分组 的搬家逻辑（moveSessionTo）
         if (targetDir === config.cwd) {
           workspaceEnsured.add(convKey)
+        } else if (samePath(workspacePathOfSession(sessionId), targetDir)) {
+          // 已经在这个分组目录里（例如上次就是直接在该目录建的会话）：只补一次挂载，绝不重建。
+          workspaceEnsured.add(convKey)
+          const attached = await attachWorkspace(sessionId, targetDir)
+          if (attached.ok) log(`auto-group already in workspace ${targetDir} (${convKey})`)
+          else log(`auto-group attach failed (${convKey}): ${attached.reason}`)
         } else {
           const moved = await moveSessionTo(sessionId, targetDir)
           if (moved.ok) {
             workspaceEnsured.add(convKey)
             log(`auto-group moved ${convKey} → ${targetDir}`)
           } else {
-            log(`auto-group move failed (${convKey}): ${moved.reason}; recreating in ${targetDir}`)
-            sessionId = undefined
+            // 搬家在 0.3.0-rc.1 上必然失败（回环路由 401）。**绝不为分组而重建会话**：
+            // 那会静默丢掉这个会话的全部上下文，表现就是「时不时自己冒出一个新会话」。
+            workspaceEnsured.add(convKey)
+            log(`auto-group move skipped (${convKey}): ${moved.reason}; keeping ${sessionId} (context preserved)`)
           }
         }
       }
@@ -844,6 +877,12 @@ export function apply(ctx, rawConfig) {
       const dir = await workspaceFor(convKey, { autoGroup: body?.autoGroup ?? body?.auto_group, autoGroupRoot: body?.autoGroupRoot ?? body?.auto_group_root })
       const existing = store.sessionOf(convKey)
       let fallbackReason = ""
+      if (existing !== undefined && samePath(workspacePathOfSession(existing), dir)) {
+        const attached = await attachWorkspace(existing, dir)
+        workspaceEnsured.add(convKey)
+        if (!attached.ok) log(`rebind attach failed (${convKey}): ${attached.reason}`)
+        return { ok: true, sessionId: existing, cwd: dir, moved: true, already: true }
+      }
       if (existing !== undefined) {
         const moved = await moveSessionTo(existing, dir)
         if (moved.ok) {
