@@ -4461,6 +4461,9 @@ GROUPS_FILE = STATE_DIR / "groups.json"
 STOP_FLAG = STATE_DIR / "stop.flag"
 SUPERVISOR_PID = STATE_DIR / "supervisor.pid"
 CHILD_PID = STATE_DIR / "child.pid"
+# 单实例互斥端口：bot 子进程 / supervisor 各占一个回环端口（不对外、不进设置页）
+BOT_SINGLETON_PORT = 39063
+SUPERVISOR_SINGLETON_PORT = 39064
 CURSOR_FILE = ROOT / "state" / "cursor.txt"
 RESTART_DELAYS = (2, 5, 15, 30)
 
@@ -4511,6 +4514,32 @@ def _kill_tree(pid: int) -> None:
     except OSError as error:
         log.warning("could not stop pid %s: %s", pid, error)
 
+
+
+
+# 端口互斥单实例：pid 文件在权限不足（tasklist 看不到别人的进程）时会误判"已经死了"，
+# 于是又拉起一个，两个进程同时连 AppID，一条消息回两遍。绑一个回环端口最可靠。
+_SINGLETON_SOCKET = None
+
+
+def _claim_singleton(port: int, tag: str) -> bool:
+    """独占绑定 127.0.0.1:<port>；抢不到说明已有实例在跑，调用方应直接退出。"""
+    global _SINGLETON_SOCKET
+    if _SINGLETON_SOCKET is not None:
+        return True
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen(1)
+    except OSError as error:
+        sock.close()
+        print(f"[{tag}] another instance holds 127.0.0.1:{port} ({error}); exiting", flush=True)
+        return False
+    _SINGLETON_SOCKET = sock  # 进程活多久就握多久
+    return True
 
 
 def reason_text(value: Any) -> str:
@@ -4616,7 +4645,22 @@ def run_bot() -> int:
     if existing and existing != os.getpid() and _alive(existing):
         print(f"[bot] already running as pid={existing}; exiting", flush=True)
         return 0
+    # pid 文件可能因为权限看不到孤儿进程：再用端口互斥兜一层
+    if not _claim_singleton(BOT_SINGLETON_PORT, "bot"):
+        return 0
     _write_pid(CHILD_PID, os.getpid())
+
+    def _orphan_watchdog() -> None:
+        """自己已经不被登记（supervisor 被换掉、pid 文件指向别人）就退出，别变成幽灵实例。"""
+        while True:
+            time.sleep(15)
+            owner = _read_pid(CHILD_PID)
+            if owner is None or owner == os.getpid():
+                continue
+            print(f"[bot] pid file now points at {owner}; this instance (pid {os.getpid()}) exits", flush=True)
+            os._exit(0)
+
+    threading.Thread(target=_orphan_watchdog, daemon=True).start()
 
     from dataclasses import replace as dataclass_replace
 
@@ -4674,6 +4718,15 @@ def supervise() -> int:
     if existing and existing != os.getpid() and _alive(existing):
         print(f"[supervisor] already running as pid={existing}; exiting", flush=True)
         return 0
+    if not _claim_singleton(SUPERVISOR_SINGLETON_PORT, "supervisor"):
+        return 0
+    # 上一个 supervisor 被强杀时，它的 child 会变成孤儿继续连 AppID（一条消息回两遍）。
+    # 新 supervisor 起来先清掉登记在案的旧 child。
+    stale_child = _read_pid(CHILD_PID)
+    if stale_child and stale_child != os.getpid() and _alive(stale_child):
+        print(f"[supervisor] killing orphan bot pid={stale_child}", flush=True)
+        _kill_tree(stale_child)
+        CHILD_PID.unlink(missing_ok=True)
 
     STOP_FLAG.unlink(missing_ok=True)
     _write_pid(SUPERVISOR_PID, os.getpid())

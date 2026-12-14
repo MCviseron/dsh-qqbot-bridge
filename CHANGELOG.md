@@ -13,6 +13,19 @@
 
 ---
 
+## [0.6.20] - 2026-12-14
+
+### 修复
+
+- **同一条消息被回两遍（真的起了两个机器人进程）**：`botAlreadyRunning()`/`_alive()` 判定实例存活时，一旦遇到 **EPERM**（进程在、但当前权限发不了信号——跨权限级启动的旧实例）就当成「已经死了」，于是又 spawn 了一个 supervisor。实测现场：`supervisor 13488 + child 15268`（22:01 起）还活着时，22:18 又起了 `32440 + 44696`，两个 child 各连一次 AppID。
+- **修法（三层）**：
+  1. 插件 `botAlreadyRunning()`：`process.kill(pid,0)` 抛 `EPERM` 时**当作在跑**，不再重复拉起；`restartBot()` 遇到 EPERM 只记日志（交给孤儿护栏收尾）。
+  2. 机器人子进程 / supervisor 各占一个**回环端口互斥**（`39063` / `39064`，`SO_EXCLUSIVEADDRUSE`）：抢不到直接退出。pid 文件因权限看不准时，这条也能兜住。
+  3. 子进程加**孤儿 watchdog**：每 15s 检查 `state/child.pid` 是否还是自己，不是就退出；新 supervisor 启动时先 `_kill_tree` 掉登记在案的旧 child。
+
+### 测试
+
+- 新增 `bot/test_singleton.py`：端口互斥（第二个实例抢不到）、端口常量、pid 工具存在。
 ## [0.6.19] - 2026-12-14
 
 ### 修复

@@ -142,7 +142,10 @@ export function apply(ctx, rawConfig) {
           process.kill(pid)
           log(`bot pid ${pid} stopped so the refreshed code can start`)
         } catch (error) {
-          // 已经退出
+          if (error !== null && typeof error === 'object' && error.code === 'EPERM') {
+            log(`bot pid ${pid} cannot be signalled (EPERM); the orphan guard will retire it`)
+          }
+          // 其它情况：已经退出
         }
       }
     }
@@ -166,6 +169,9 @@ export function apply(ctx, rawConfig) {
         process.kill(pid, 0)
         return pid
       } catch (error) {
+        // EPERM：进程还在，只是我们没权限发信号（跨权限级启动的旧实例）。
+        // 必须当成"在跑"，否则会再 spawn 一个 supervisor，两个机器人同时连 AppID。
+        if (error !== null && typeof error === 'object' && error.code === 'EPERM') return pid
         continue
       }
     }
