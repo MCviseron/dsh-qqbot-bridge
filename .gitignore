@@ -34,3 +34,4 @@ fap/legacy/bot/groups.json
 fap/legacy/bot/state.json
 fap/**/state.json
 *.zip
+bot/.bridge-version
