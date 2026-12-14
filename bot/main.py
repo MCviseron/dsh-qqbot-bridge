@@ -108,6 +108,21 @@ JOIN_MARK_RE = re.compile(r"\[\[\s*join\s*:\s*([0-3])\s*\]\]", re.IGNORECASE)
 
 # 模型用这个标记把本地文件交回 QQ：[[send_file: D:\path\pic.png]]
 SEND_FILE_MARK = re.compile(r"\[\[(?:send_file|send_image|发送文件|发图)\s*[:：]\s*([^\]]+?)\]\]", re.IGNORECASE)
+# 模型用这些标记控制行为；**任何发给 QQ 的正文都必须先去掉**，否则标记会原样出现在气泡里。
+# 末尾不完整的标记（流式还没流完，如 "[[join:"）也要先藏起来，等它写完整。
+STREAM_HOLD_RE = re.compile(r"\[\[[^\]]*$")
+
+
+def clean_marks(text: str) -> str:
+    """去掉控制标记（[[join:N]] / [NO_REPLY] / [[send_file:…]] / [[sticker:…]]）与末尾未完成的标记。"""
+    out = str(text or "")
+    for pattern in (JOIN_MARK_RE, SEND_FILE_MARK, STICKER_MARK):
+        out = pattern.sub("", out)
+    if NO_REPLY_MARK in out:
+        out = out.replace(NO_REPLY_MARK, "")
+    out = STREAM_HOLD_RE.sub("", out)
+    return out
+
 # 扩展名 → QQ 富媒体 file_type（1 图片 2 视频 3 语音 4 文件）
 FILE_TYPES = {
     ".png": 1, ".jpg": 1, ".jpeg": 1, ".gif": 1, ".webp": 1, ".bmp": 1,
@@ -2023,7 +2038,7 @@ class DSHBot(Client):
             "input_state": 10,
             "content_type": "markdown",
             # 空内容收尾会被客户端显示成"该消息类型暂不支持查看"，给个占位
-            "content_raw": STICKER_MARK.sub("", SEND_FILE_MARK.sub("", str(state.get("text") or ""))).strip() or "📎 文件在下面",
+            "content_raw": clean_marks(str(state.get("text") or "")).strip() or "📎 文件在下面",
             "event_id": state.get("event_id") or target.last_msg_id or "",
             "msg_seq": state.get("msg_seq", 1),
             "index": int(state.get("index", 0)),
@@ -3102,7 +3117,7 @@ class DSHBot(Client):
 
     async def _stream_post(self, target: Target, state: Dict[str, Any], done: bool) -> bool:
         """One frame. index is allocated strictly increasing, only after a success."""
-        body = STICKER_MARK.sub("", SEND_FILE_MARK.sub("", str(state.get("text") or ""))).strip()
+        body = clean_marks(str(state.get("text") or "")).strip()
         if not body:
             return True
         payload: Dict[str, Any] = {
@@ -3184,7 +3199,7 @@ class DSHBot(Client):
         async with lock:
             if self._stream_degraded(conv_key):
                 if final and delta.strip():
-                    await self.send_text(conv_key, STICKER_MARK.sub("", SEND_FILE_MARK.sub("", delta)).strip())
+                    await self.send_text(conv_key, clean_marks(delta).strip())
                     self._spawn_files(conv_key, delta)
                 return
             state = self._streams.get(conv_key)
@@ -3206,7 +3221,7 @@ class DSHBot(Client):
                         state["text"] = streamed + delta
                 else:
                     state["text"] += delta
-            if not str(state["text"]).strip():
+            if not clean_marks(str(state["text"])).strip():
                 if final:
                     self._streams.pop(conv_key, None)
                     self._persist_streams()
@@ -3215,7 +3230,7 @@ class DSHBot(Client):
                 ok = await self._close_stream(conv_key)
                 fallback_sent = False
                 if not ok:
-                    fallback = STICKER_MARK.sub("", SEND_FILE_MARK.sub("", str(state.get("text") or ""))).strip()
+                    fallback = clean_marks(str(state.get("text") or "")).strip()
                     if fallback and int(state.get("index", 0)) > 0:
                         self._bump("stream_fallbacks")
                         log.warning("stream unusable for %s; falling back to a plain message", conv_key)

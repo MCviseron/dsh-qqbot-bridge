@@ -181,6 +181,43 @@ async def main():
     print(("ok   " if ok10 else "FAIL ") + "同一段重复 final 不重发")
     failures += 0 if ok10 else 1
 
+    # --- 控制标记绝不能发给用户（[[join:N]] 曾经在流式气泡里原样出现） ---
+    bot = make_bot()
+    conv = target(bot)
+    await bot._handle_stream({"convKey": conv, "turnId": "J#0", "text": "[[join: 3]]" + chr(10), "final": False})
+    await bot._handle_stream({"convKey": conv, "turnId": "J#0", "text": "[[join: 3]]" + chr(10) + "你好", "final": True})
+    await bot._handle_event({"type": "reply", "convKey": conv, "turnId": "J", "text": "[[join: 3]]" + chr(10) + "你好", "tools": []})
+    outs = [str(c) for c in bot.api.streams]
+    ok_j1 = all("[[join" not in o and "[NO_REPLY]" not in o for o in outs)
+    print(("ok   " if ok_j1 else "FAIL ") + "流式/耐久都不会把 [[join:N]] 标记发出去")
+    failures += 0 if ok_j1 else 1
+    ok_j2 = any("你好" in o for o in outs)
+    print(("ok   " if ok_j2 else "FAIL ") + "去掉标记后正文照常送达")
+    failures += 0 if ok_j2 else 1
+
+    # 标记还没流完（半个 [[jo）：不能先把半截发出去
+    bot = make_bot()
+    conv = target(bot)
+    await bot._handle_stream({"convKey": conv, "turnId": "P#0", "text": "[[jo", "final": False})
+    await bot._handle_stream({"convKey": conv, "turnId": "P#0", "text": "[[join: 2]]在的", "final": True})
+    await bot._handle_event({"type": "reply", "convKey": conv, "turnId": "P", "text": "[[join: 2]]在的", "tools": []})
+    outs_p = [str(c) for c in bot.api.streams]
+    ok_p1 = all("[[" not in o for o in outs_p)
+    print(("ok   " if ok_p1 else "FAIL ") + "半个标记也不会漏到消息里")
+    failures += 0 if ok_p1 else 1
+    ok_p2 = any("在的" in o for o in outs_p)
+    print(("ok   " if ok_p2 else "FAIL ") + "标记流完后正文正常发出")
+    failures += 0 if ok_p2 else 1
+
+    # 整条只有标记（判定不说话）：不弹气泡
+    bot = make_bot()
+    conv = target(bot)
+    await bot._handle_stream({"convKey": conv, "turnId": "S#0", "text": "[[join: 0]]", "final": False})
+    await bot._handle_stream({"convKey": conv, "turnId": "S#0", "text": "[[join: 0]]", "final": True})
+    ok_s1 = not bot.api.streams and conv not in bot._streams
+    print(("ok   " if ok_s1 else "FAIL ") + "只有标记（不说话）时不发任何气泡")
+    failures += 0 if ok_s1 else 1
+
     print("ALL PASS" if failures == 0 else f"{failures} FAILED")
     return 0 if failures == 0 else 1
 
