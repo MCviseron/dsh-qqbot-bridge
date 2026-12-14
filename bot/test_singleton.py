@@ -37,5 +37,11 @@ check(bot_main.SUPERVISOR_SINGLETON_PORT == 39064, "supervisor 用 39064")
 # 3) 孤儿 watchdog 依据 pid 文件判定（父被换掉后自己退出）
 check(hasattr(bot_main, "_read_pid") and hasattr(bot_main, "_kill_tree"), "存在 pid 读取与进程树清理工具")
 
+
+# 4) 幽灵实例扫描：只认「本目录 + main.py + --run」，且不会把当前进程算进去
+stray = bot_main._stray_bot_processes(bot_main.ROOT)
+check(isinstance(stray, list), "幽灵实例扫描返回列表（不抛异常）")
+check(os.getpid() not in stray, "幽灵实例扫描不会把当前进程算成幽灵")
+
 print("ALL PASS" if failures == 0 else f"{failures} FAILED")
 sys.exit(0 if failures == 0 else 1)

@@ -4522,6 +4522,45 @@ def _kill_tree(pid: int) -> None:
 _SINGLETON_SOCKET = None
 
 
+
+def _stray_bot_processes(bot_dir: Path) -> List[int]:
+    """列出「同一个 bot 目录里跑着、但不是我自己」的 main.py 进程。
+
+    场景：supervisor 被强杀后，它的 child 变成孤儿继续连 AppID —— 一条消息被回两遍。
+    pid 文件只记得最后一个 child，孤儿不在里面，所以这里按命令行扫一遍。
+    """
+    if os.name != "nt":
+        return []
+    script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' OR Name='python.exe'\" | "
+        "ForEach-Object { $_.ProcessId.ToString() + [char]9 + $_.CommandLine }"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            creationflags=_NO_WINDOW,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    wanted = str(bot_dir).lower()
+    stray: List[int] = []
+    for line in (result.stdout or "").splitlines():
+        pid_text, _, command = line.partition(chr(9))
+        try:
+            pid = int(pid_text.strip())
+        except ValueError:
+            continue
+        if pid == os.getpid():
+            continue
+        lowered = (command or "").lower()
+        if "main.py" in lowered and "--run" in lowered and wanted in lowered:
+            stray.append(pid)
+    return stray
+
+
 def _claim_singleton(port: int, tag: str) -> bool:
     """独占绑定 127.0.0.1:<port>；抢不到说明已有实例在跑，调用方应直接退出。"""
     global _SINGLETON_SOCKET
@@ -4727,6 +4766,11 @@ def supervise() -> int:
         print(f"[supervisor] killing orphan bot pid={stale_child}", flush=True)
         _kill_tree(stale_child)
         CHILD_PID.unlink(missing_ok=True)
+    # pid 文件之外的幽灵实例（旧 supervisor 被强杀留下的 child）也一起清掉：
+    # 它们同样连着 AppID，会让同一条消息被回多遍。
+    for stray in _stray_bot_processes(ROOT):
+        print(f"[supervisor] killing stray bot pid={stray}", flush=True)
+        _kill_tree(stray)
 
     STOP_FLAG.unlink(missing_ok=True)
     _write_pid(SUPERVISOR_PID, os.getpid())
