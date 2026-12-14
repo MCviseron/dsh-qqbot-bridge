@@ -32,7 +32,8 @@ QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，�
 - **配置来源**：面板写的是**机器人**配置（`bot/config.json` → `RuntimeConfig`）；插件自己的设置（接管审批/提问、超时）走 `plugin` 的 `POST /settings`，存在插件数据目录 `settings.json`。两者别混。
 - **进程与代码版本**：`panel.py` 启动时冻结 `code_version` 并上报 `/health`；`ensureBot` 用它识破「进程活着但跑旧代码」并回收 supervisor。刷新代码后必须连 **supervisor** 一起重启，只重启 child 不加载新 `panel.py`。
 - **设置页布局铁律**：动 `client.js` 前先读 [`plugin/docs/settings-ui-rules.md`](plugin/docs/settings-ui-rules.md)；新键必须能读回（面板 `FALLBACK`）、开关必须贴着自己的输入框、表情包分区在保存按钮**上方**。`plugin/test/settings-ui.test.mjs` 在 CI 里守这些。
-- **分组**：DSH 侧栏按 `workspace.json` 的 `sessionIds` 分组，**不是**按 cwd。只用 cwd 建会话 → 显示「未分组」；必须 attach 到 workspace（`workspaceRegistry`）。
+- **分组**：DSH 侧栏按 `workspace.json` 的 `sessionIds` 分组，**不是**按 cwd。只用 cwd 建会话 → 显示「未分组」；必须 attach 到 workspace（`workspaceRegistry`，进程内直调，`attachWorkspace()`）。
+- **分组时的搬家**：`/分组`（以及自动分组遇到已有会话）先试「保留上下文搬家」，那条回环路由在 0.3.0-rc.1 上恒 401 → **兜底是在分组目录里新建会话**（丢上下文）再 attach。0.3.0 移除了 live 会话的安全关闭接口，所以「会话还开着时把它搬走」这条路本身没人能做到，别为此再改。
 - **流式**：一段正文（`assistant/message`）说完即封口，turnId 带 `#<n>` 段号；机器人按 `#` 前的基准 turnId 去重，`turn/end` 不再整轮回放。
 - **媒体/审批发送前先闭合开放流**（`_seal_stream_before_send`），否则平台的单流限制会把流式帧打断。
 - **回环 HTTP ≠ 免鉴权**：DSH 0.3.0-rc1 起，`127.0.0.1:<webServer.port>` 上的插件路由要鉴权（实测 `/api/dsh-edit-file-workspace/move` → **401**）。宿主内能拿到的服务就**进程内直调**，不要绕 HTTP。
