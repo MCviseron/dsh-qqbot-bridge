@@ -13,6 +13,11 @@
 
 ---
 
+## [0.6.22] - 2026-12-14
+
+### 修复
+
+- **supervisor 死了、child 还活着时永远不重启**：`botAlreadyRunning()` 先看 `supervisor.pid` 再看 `child.pid`，只要 child 活着就 `return pid` 放弃 spawn。实测现场就是「面板已经没了（supervisor 被强杀），孤儿 child 还在连 AppID」，于是新 supervisor 永远拉不起来。改为：supervisor 活着才算在跑；只剩 child 时判定为孤儿，先 `kill` 再拉起。
 ## [0.6.21] - 2026-12-14
 
 ### 修复（补强）

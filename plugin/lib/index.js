@@ -157,22 +157,35 @@ export function apply(ctx, rawConfig) {
   const botAlreadyRunning = async (botDir) => {
     const fs = await import('node:fs')
     const { join } = await import('node:path')
-    for (const name of ['supervisor.pid', 'child.pid']) {
-      let pid = 0
+    const readPid = (name) => {
       try {
-        pid = Number.parseInt(fs.readFileSync(join(botDir, 'state', name), 'utf8').trim(), 10)
+        return Number.parseInt(fs.readFileSync(join(botDir, 'state', name), 'utf8').trim(), 10)
       } catch (error) {
-        continue
+        return 0
       }
-      if (!Number.isInteger(pid) || pid <= 0) continue
+    }
+    const alive = (pid) => {
+      if (!Number.isInteger(pid) || pid <= 0) return false
       try {
         process.kill(pid, 0)
-        return pid
+        return true
       } catch (error) {
-        // EPERM：进程还在，只是我们没权限发信号（跨权限级启动的旧实例）。
+        // EPERM：进程还在，只是没权限发信号（跨权限级启动的旧实例）——
         // 必须当成"在跑"，否则会再 spawn 一个 supervisor，两个机器人同时连 AppID。
-        if (error !== null && typeof error === 'object' && error.code === 'EPERM') return pid
-        continue
+        return error !== null && typeof error === 'object' && error.code === 'EPERM'
+      }
+    }
+    const supervisor = readPid('supervisor.pid')
+    if (alive(supervisor)) return supervisor
+    // 只有 child 活着说明 supervisor 已经没了：它是孤儿，同样连着 AppID。
+    // 此时若也返回它就会"永不重启"（面板没了、新代码也上不来）。先杀掉，让下面重新拉起。
+    const orphan = readPid('child.pid')
+    if (alive(orphan)) {
+      try {
+        process.kill(orphan)
+        log(`killing orphan bot child pid ${orphan} (no supervisor)`)
+      } catch (error) {
+        log(`orphan bot child pid ${orphan} cannot be signalled (${error && error.code}); its own guard will retire it`)
       }
     }
     return 0
