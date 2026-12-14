@@ -338,6 +338,26 @@ export function apply(ctx, rawConfig) {
     }
   }
 
+  // 绑定的会话是否还真的存在（cold 会话也算）。存储读不到就不下结论——
+  // 宁可保留，也不要因为一次读失败就误建新会话。
+  const sessionAlive = async (sessionId) => {
+    const persistence = serviceOf('sessionPersistence')
+    if (persistence === undefined) return true
+    const sameId = (value) => {
+      const header = value !== null && typeof value === 'object' ? (value.header ?? value) : undefined
+      return header !== null && typeof header === 'object' && String(header.id ?? '') === String(sessionId)
+    }
+    try {
+      if (typeof persistence.stat === 'function') return sameId(await persistence.stat(sessionId))
+      if (typeof persistence.list === 'function') return (await persistence.list()).some(sameId)
+      return true
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // stat 报「不存在」就当真的没了；其它错误（IO 抖动等）不判死。
+      return !/not found|no such|不存在|unknown/i.test(message)
+    }
+  }
+
   const samePath = (left, right) => {
     if (left === undefined || right === undefined || left === '' || right === '') return false
     return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
@@ -781,6 +801,13 @@ export function apply(ctx, rawConfig) {
       const targetDir = await workspaceFor(convKey, wsOverrides)
       let sessionId = store.sessionOf(convKey)
       let freshSession = false
+      if (sessionId !== undefined && !(await sessionAlive(sessionId))) {
+        // 原来的会话确实没了（在 DSH 里被删/归档）：**这时才该新建**。
+        log(`bound session ${sessionId} is gone (${convKey}); starting a fresh one`)
+        await store.unbind(convKey)
+        sessionId = undefined
+        workspaceEnsured.delete(convKey)
+      }
       if (sessionId !== undefined && !workspaceEnsured.has(convKey)) {
         // 自动分组对"已绑定的旧会话"同样生效：复用 /分组 的搬家逻辑（moveSessionTo）
         if (targetDir === config.cwd) {
@@ -852,14 +879,34 @@ export function apply(ctx, rawConfig) {
 
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 120000)
+      const sendPrompt = (targetId) => sessionController.prompt({
+        requestId: randomUUID(),
+        sessionId: targetId,
+        mode: 'queue',
+        content,
+        clientTimeZone: 'Asia/Shanghai',
+      }, controller.signal)
       try {
-        await sessionController.prompt({
-          requestId: randomUUID(),
-          sessionId,
-          mode: 'queue',
-          content,
-          clientTimeZone: 'Asia/Shanghai',
-        }, controller.signal)
+        try {
+          await sendPrompt(sessionId)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          // 兜底：会话在投递这一刻消失（存储里查得到但宿主已不认）→ 换一个新会话重投一次。
+          if (!/unknown (agent|session)|no such session|not found|不存在/i.test(message)) throw error
+          log(`prompt failed for ${sessionId} (${message}); recreating a session for ${convKey}`)
+          await store.unbind(convKey)
+          const recreated = await sessionController.create({ cwd: targetDir })
+          sessionId = String(recreated.sessionId)
+          await store.bind(convKey, sessionId, typeof body?.approvalTarget === 'string' ? body.approvalTarget : undefined)
+          sessionToConv.set(String(sessionId), convKey)
+          workspaceEnsured.add(convKey)
+          log(`session recreated after a stale binding: ${convKey} → ${sessionId}`)
+          if (targetDir !== config.cwd) {
+            const attached = await attachWorkspace(sessionId, targetDir)
+            if (!attached.ok) log(`auto-group attach failed (${convKey}): ${attached.reason}`)
+          }
+          await sendPrompt(sessionId)
+        }
       } finally {
         clearTimeout(timer)
       }
