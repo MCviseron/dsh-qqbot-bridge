@@ -2720,7 +2720,30 @@ class DSHBot(Client):
                         except (OSError, ValueError):
                             path.unlink(missing_ok=True)
                             continue
-                        if payload.get("status") not in (None, "pending"):
+                        status_now = payload.get("status")
+                        if status_now not in (None, "pending"):
+                            # 上次执行到一半进程崩了：running 超时才回收，避免无限重复禁言
+                            if status_now == "running":
+                                started = float(payload.get("_claimed_at") or 0)
+                                if time.time() - started > 120:
+                                    log.warning("admin job %s stuck in running; dropping", path.name)
+                                    try:
+                                        path.write_text(
+                                            json.dumps({**payload, "status": "done", "ok": False,
+                                                        "error": "stale running job dropped"}, ensure_ascii=False),
+                                            encoding="utf-8",
+                                        )
+                                    except OSError:
+                                        pass
+                            continue
+                        # 先原子地标记为 running，避免同一文件在同一轮/下一轮被重复执行
+                        try:
+                            path.write_text(
+                                json.dumps({**payload, "status": "running", "_claimed_at": time.time()},
+                                           ensure_ascii=False),
+                                encoding="utf-8",
+                            )
+                        except OSError:
                             continue
                         result = {"status": "done", "ok": False, "error": "unknown action"}
                         try:

@@ -258,7 +258,10 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         outbox = Path("state") / "admin"
         outbox.mkdir(parents=True, exist_ok=True)
         target = outbox / f"{request_id}.json"
-        target.write_text(json.dumps({**body, "id": request_id, "status": "pending"}, ensure_ascii=False), encoding="utf-8")
+        # 已存在就不重写：同一 id 被重复提交（面板重试/模型连发）时，
+        # 不能把一条 done 的请求改回 pending，否则机器人会再执行一次。
+        if not target.exists():
+            target.write_text(json.dumps({**body, "id": request_id, "status": "pending"}, ensure_ascii=False), encoding="utf-8")
         deadline = time.time() + 15
         while time.time() < deadline:
             await asyncio.sleep(0.4)
