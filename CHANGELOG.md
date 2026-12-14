@@ -13,6 +13,28 @@
 
 ---
 
+## [0.6.14] - 2026-12-14
+
+> 本版针对 **DSH 0.3.0-rc.1** 的适配性检查（检查结论见文末「兼容性核对」）。
+
+### 修复
+
+- **升级 DSH 0.3.0-rc.1 后，自动分组又把会话丢回「未分组」**：`create({cwd})` 只设工作目录、不写 workspace 成员关系，所以建完还要再 attach 一次；而 attach 走的是回环 HTTP 的 `/api/dsh-edit-file-workspace/move`。0.3.0-rc.1 起 `WebRoute.auth` 缺省为 `required`，宿主 authorize 链路**没有回环例外**，该请求一律 401 —— attach 静默失败，侧栏就永远显示「未分组」。证据：`plugin/state/bridge.log` 当天 3 条 `auto-group move failed … HTTP 401` / `auto-group attach failed … HTTP 401`；对 57457 直连 `GET /api/dsh-edit-file-workspace/describe` 也是 401。
+- **修法**：新增 `attachWorkspace(sessionId, path)`，直接进程内用 `ctx.get('workspaceRegistry')` 的 `resolveByPath / create / attachSession`（顺带 `detachSession` 摘掉旧 workspace），完全不碰 HTTP 鉴权。自动分组的两处 attach（新会话、`/分组` 重建兜底）都改走它。失败的仍只记日志，不阻塞消息。
+
+### 测试
+
+- `plugin/test/autogroup.test.mjs`：改为 stub `workspaceRegistry`，新增断言「新会话走进程内 attach」「attach 不再走需要鉴权的回环路由」，并保留「开关关不掉任何 attach」。
+
+### 文档
+
+- 新增 `AGENT.md`（接手手册：项目地图、硬约束、关键机制、测试命令、踩过的坑）与 `docs/WORKFLOW.md`（九步流程、发布分级、产物核对、定时任务迁移）。
+
+### 兼容性核对（DSH 0.3.0-rc.1）
+
+- 成立：`session/event` 四事件与字段、`approval/request`（allowed-once / rejected / cancelled 仍在词表）、`agent/assistant-stream`（`agent` 由宿主注入，frame/chunk 形状未变）、`sessionController.create/selectModel/prompt` 参数、客户端 `__ModuleLoader__.load` 与 `dsh.client.inject` 两个包名、`webServer.port/register`、`workspaceRegistry.*`。
+- 未采纳建议：**不要**再给 `session/event` / `agent/assistant-stream` 补 `{ global: true }` —— 0.6.10 就是因此让 DSH 直接不加载插件，已回滚（0.6.11）。
+- 已知降级：`/分组` 的「保留上下文搬家」仍走那条 401 路由，失败后才回落到「在目标目录重建会话」（丢上下文）。要恢复上下文保留，需要把整段搬家（`sessionPersistence` + `indexHeader` + attach/detach）也搬进进程内，另行安排。
 ## [0.6.13] - 2026-12-14
 
 ### 修复

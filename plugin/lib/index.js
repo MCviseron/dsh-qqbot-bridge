@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Installer, readInstall, resolveSourceDir } from './install.js'
 import { HttpBridge } from './server.js'
@@ -301,6 +301,35 @@ export function apply(ctx, rawConfig) {
       return { ok: false, reason: error instanceof Error ? error.message : String(error) }
     }
   }
+  // 把会话挂进目标目录对应的 workspace —— 进程内直调 workspaceRegistry。
+  // DSH 0.3.0-rc1 起回环 HTTP 上的插件路由要鉴权（/api/dsh-edit-file-workspace/move → 401），
+  // 走 HTTP 的 attach 会静默失败，侧栏就永远显示「未分组」。宿主内能拿到的服务不要绕 HTTP。
+  const attachWorkspace = async (sessionId, targetPath) => {
+    let registry
+    try {
+      registry = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined
+    } catch (error) {
+      registry = undefined
+    }
+    if (registry === undefined || typeof registry.list !== 'function') return { ok: false, reason: 'workspaceRegistry 不可用' }
+    try {
+      let workspace = typeof registry.resolveByPath === 'function' ? await registry.resolveByPath(targetPath) : undefined
+      if (workspace === undefined) workspace = await registry.create(targetPath, basename(targetPath))
+      if (workspace === undefined || typeof workspace.attachSession !== 'function') return { ok: false, reason: 'workspace 不支持 attachSession' }
+      await workspace.attachSession(sessionId)
+      // 一个会话只属于一个 workspace：把还列着它的其它 workspace 摘掉
+      for (const other of registry.list()) {
+        if (String(other.id) === String(workspace.id)) continue
+        const ids = Array.isArray(other.sessionIds) ? [...other.sessionIds].map(String) : []
+        if (!ids.includes(String(sessionId)) || typeof other.detachSession !== 'function') continue
+        try { await other.detachSession(sessionId) } catch (error) { /* 摘不掉不影响挂载 */ }
+      }
+      return { ok: true, workspaceId: String(workspace.id) }
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   // 提问通道：pending 表 + QQ 卡片投递（单题单选；多题/多选下一步）
   const questionPending = new Map()
   const sessionToConv = new Map()
@@ -749,9 +778,9 @@ export function apply(ctx, rawConfig) {
         workspaceEnsured.add(convKey)
         log(`session created: ${convKey} → ${sessionId}`)
         // create({cwd}) 只设了工作目录，不会把会话挂进 workspace（侧栏仍显示未分组）；
-        // 必须再走一次 /分组 的 move 把 session attach 到该 workspace。
+        // 进程内 attach（不要绕 HTTP：0.3.0-rc1 起回环路由 401）。
         if (targetDir !== config.cwd) {
-          const attached = await moveSessionTo(sessionId, targetDir)
+          const attached = await attachWorkspace(sessionId, targetDir)
           if (attached.ok) log(`auto-group attached ${convKey} to workspace ${targetDir}`)
           else log(`auto-group attach failed (${convKey}): ${attached.reason}`)
         }
@@ -830,9 +859,9 @@ export function apply(ctx, rawConfig) {
         await store.bind(convKey, sessionId, typeof body?.approvalTarget === 'string' ? body.approvalTarget : undefined)
         sessionToConv.set(String(sessionId), convKey)
         workspaceEnsured.add(convKey)
-        // create 只设 cwd，不会挂进 workspace；再走一次 move 让侧栏显示为已分组
+        // create 只设 cwd，不会挂进 workspace；进程内 attach 一次，侧栏才显示为已分组
         if (dir !== config.cwd) {
-          const attached = await moveSessionTo(sessionId, dir)
+          const attached = await attachWorkspace(sessionId, dir)
           if (!attached.ok) log(`rebind attach failed (${convKey}): ${attached.reason}`)
         }
         return { ok: true, sessionId, cwd: dir, moved: false, fallbackReason, previous: body?.previous || null }

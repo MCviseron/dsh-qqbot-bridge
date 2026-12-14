@@ -15,11 +15,31 @@ const controller = {
   async prompt() { return { accepted: true } },
 }
 const listeners = new Map()
+// 0.3.0-rc1 起回环 HTTP 上的 move 路由要鉴权（401），attach 改走进程内 workspaceRegistry
+const attaches = [];
+const registry = {
+  list() { return [] },
+  async resolveByPath() { return undefined },
+  async create(path, title) {
+    return {
+      id: "ws:" + path,
+      path,
+      title,
+      sessionIds: [],
+      async attachSession(id) { attaches.push({ id, path }) },
+      async detachSession() {},
+    }
+  },
+}
 const ctx = {
   effect(fn) { return fn() },
   on(e, h) { listeners.set(e, h) },
   inject(_s, cb) { cb({ sessionController: controller, effect: ctx.effect }) },
-  get(name) { return name === "webServer" ? { port: 43210 } : undefined },
+  get(name) {
+    if (name === "webServer") return { port: 43210 }
+    if (name === "workspaceRegistry") return registry
+    return undefined
+  },
 }
 const realFetch = globalThis.fetch
 globalThis.fetch = async (input, init) => {
@@ -40,13 +60,14 @@ const send = (conv, extra) => fetch(url + "/inbound", { method: "POST", headers:
 
 await send("group:A", { auto_group: true, auto_group_root: root })
 check(created[0] && created[0].startsWith(root), "ON + filled root -> per-conv dir under configured root")
-check(moves.some(m => m.sessionId === "s1" && m.path.startsWith(root)), "new session is attached to its workspace (same /分组 move)")
+check(attaches.some(a => a.id === "s1" && a.path.startsWith(root)), "new session is attached in-process to its workspace")
+check(moves.length === 0, "attach does not go through the authenticated loopback route")
 await send("group:B", { auto_group: true, auto_group_root: "" })
 check(created[1] === defaultCwd, "ON + empty root -> default cwd")
-const movesBefore = moves.length
+const attachesBefore = attaches.length
 await send("group:C", { auto_group: false, auto_group_root: root })
 check(created[2] === defaultCwd, "OFF -> default cwd (no grouping)")
-check(moves.length === movesBefore, "OFF issues no workspace attach")
+check(attaches.length === attachesBefore, "OFF issues no workspace attach")
 
 globalThis.fetch = realFetch
 if (failures.length) { console.error(failures.length + " failure(s)"); process.exit(1) }

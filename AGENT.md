@@ -1,0 +1,85 @@
+# AGENT.md — 接手本项目的入口（给 AI 与会话用）
+
+> 新会话第一件事：读本文件 + [`docs/WORKFLOW.md`](docs/WORKFLOW.md)。不要凭记忆改代码，先读 `CHANGELOG.md` 最近三条。
+
+## 1. 这个项目是什么
+
+QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，把回答流式发回 QQ；机器人本体是独立 Python 子进程（`bot/`），由插件守护拉起。
+
+| 部分 | 路径 | 说明 |
+|---|---|---|
+| DSH 插件（宿主半身） | `plugin/lib/index.js` | 桥接服务（39061）、会话创建/分组、审批与提问接管、流式帧 |
+| DSH 插件（客户端半身） | `plugin/lib/client.js` | 设置页与仪表盘 UI（`window.__ModuleLoader__.load`） |
+| 机器人 | `bot/main.py` | QQ 侧收发、指令、流式、审批/提问卡片、群管理 |
+| 面板（HTTP） | `bot/panel.py` | 39062：`/api/state`、`/api/config`、`/api/dashboard`、`/api/manage` |
+| 桥客户端 | `bot/bridge.py` | 机器人 → 插件 39061 的入站/出站 |
+| 配置默认值 | `bot/runtime_config.py` | 面板读写的配置键**唯一**默认值来源 |
+
+运行时目录：`bot/state/`（日志、pid、metrics、judge 归档）、插件数据目录（`settings.json`）。
+
+## 2. 硬约束（不可违反）
+
+1. **不改 SDK**：`viseron-botpy` / `viseron_qqbotpy` 是外部依赖，只读。
+2. **不改** `EX-ChatClone-Reloader`（点歌机器人）；**不碰 AppID `102791796`**。
+3. **不动 `fap/`**（预发布框架）；**不改 DSH profile**（`~\.dsh\profiles\desktop\*`）——要改先问用户。
+4. **发版纪律**见 `docs/WORKFLOW.md`：修复类自动递增补丁版并发布；新增功能升次版本，**必须**先征得用户同意。
+5. 判断依据只能是工具输出（日志、测试、读到的源码），不能凭记忆或推测。
+6. 控制台是 GBK，中文在终端显示乱码属正常——判断内容一律用 read 工具读文件。
+
+## 3. 关键机制（改之前必须知道）
+
+- **单实例**：插件靠 `<botDir>/state/{supervisor,child}.pid` 判定；windowless 启动只能用 `pythonw.exe`（`creationflags` 不是 Node spawn 选项，`detached:true` 会让 `CREATE_NO_WINDOW` 失效）。
+- **配置来源**：面板写的是**机器人**配置（`bot/config.json` → `RuntimeConfig`）；插件自己的设置（接管审批/提问、超时）走 `plugin` 的 `POST /settings`，存在插件数据目录 `settings.json`。两者别混。
+- **进程与代码版本**：`panel.py` 启动时冻结 `code_version` 并上报 `/health`；`ensureBot` 用它识破「进程活着但跑旧代码」并回收 supervisor。刷新代码后必须连 **supervisor** 一起重启，只重启 child 不加载新 `panel.py`。
+- **设置页布局铁律**：动 `client.js` 前先读 [`plugin/docs/settings-ui-rules.md`](plugin/docs/settings-ui-rules.md)；新键必须能读回（面板 `FALLBACK`）、开关必须贴着自己的输入框、表情包分区在保存按钮**上方**。`plugin/test/settings-ui.test.mjs` 在 CI 里守这些。
+- **分组**：DSH 侧栏按 `workspace.json` 的 `sessionIds` 分组，**不是**按 cwd。只用 cwd 建会话 → 显示「未分组」；必须 attach 到 workspace（`workspaceRegistry`）。
+- **流式**：一段正文（`assistant/message`）说完即封口，turnId 带 `#<n>` 段号；机器人按 `#` 前的基准 turnId 去重，`turn/end` 不再整轮回放。
+- **媒体/审批发送前先闭合开放流**（`_seal_stream_before_send`），否则平台的单流限制会把流式帧打断。
+- **回环 HTTP ≠ 免鉴权**：DSH 0.3.0-rc1 起，`127.0.0.1:<webServer.port>` 上的插件路由要鉴权（实测 `/api/dsh-edit-file-workspace/move` → **401**）。宿主内能拿到的服务就**进程内直调**，不要绕 HTTP。
+
+## 4. 测试（改完必须全绿）
+
+```powershell
+# 机器人侧（在 bot/ 目录，逐个跑）
+python -u test_commands.py;  python -u test_group_routing.py;  python -u test_streaming.py
+python -u test_turnid.py;    python -u test_queue_drain.py;    python -u test_panels.py
+python -u test_stickers.py;  python -u test_capture_index.py;  python -u test_capture_nowindow.py
+python -u test_judge_daily.py; python -u test_judge_series.py; python -u test_dashboard_range.py
+python -u test_code_version.py; python -u test_admin_idempotent.py
+python -u test_audit_main.py;  python -u test_audit_panel.py
+python -u check_await.py          # 静态守卫：不得 await 同步函数
+
+# 插件侧（在 plugin/ 目录）
+node --test test/smoke.mjs test/plugin.test.mjs
+node --test test/takeover.test.mjs test/autogroup.test.mjs test/refresh.test.mjs
+node --test test/settings-ui.test.mjs test/install.test.mjs test/audit-plugin.test.mjs
+```
+
+Python 解释器：`C:\Users\25639\.conda\envs\ChatClone-BotPy\python.exe`。
+
+> 沙箱受限时 `node --test` 会因派生带管道的子进程报 `spawn EPERM`；这些测试文件本身是脚本，直接 `node test/xxx.mjs` 逐个跑即可（结果一样）。
+
+当前基线：DSH **0.3.0-rc.1**（`app.asar` 内 `dsh/package.json` 确认），插件 0.6.14。
+
+**出红不许放宽断言**：先判断是产品回归还是桩腐化；是回归就改产品并**补**断言。
+
+## 5. 真实链路自检（单测代替不了）
+
+```powershell
+curl.exe -s http://127.0.0.1:39062/api/state      # running=true / online=true
+# 桥 39061 需要 token：x-bridge-token（见 bot/.env 的 BRIDGE_TOKEN）
+Get-Content bot\state\bot-output.log -Tail 40    # 找 'stream finished (... chars, ... frame(s))'
+Get-Content plugin\state\bridge.log -Tail 40     # 找 'session created' / 'auto-group moved' / 报错行
+```
+
+## 6. 最近的关键教训（都是踩过的坑，别重犯）
+
+- 0.6.10：只凭官方源码注释就加 `{ global: true }`，**DSH 直接不加载插件**（端口无声消失）。改注册形态必须本机端到端验证能否加载。
+- 0.4.x：设置页开关被拆散/分区排到保存按钮之后，用户连提三次。现在有 `settings-ui.test.mjs` 守。
+- 0.5.x：多题提问只答第一题、提问投到不存在的会话、答案形状不合契约——`takeover.test.mjs` 已锁。
+- 0.6.13：群管理请求队列没有幂等，禁言被执行 26 次。任何「执行外部动作」的队列都要先认领（`running`）再执行。
+
+## 7. 会话交接
+
+- 长会话会满：接手时读本文件 + `CHANGELOG.md` 头部 + `git log --oneline -10`，不要依赖上一段对话的记忆。
+- 定时任务：`dsh-qq-bridge` 的每周六兼容性周检绑定在会话语义上，换会话后要重新绑定到当前会话（见 `docs/WORKFLOW.md` 第 3 节）。
