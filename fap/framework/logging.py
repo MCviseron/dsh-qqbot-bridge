@@ -13,10 +13,12 @@ _configured = False
 
 
 def configure(
-    level: int = logging.INFO,
+    level: Any = logging.INFO,
     log_dir: Optional[Path] = None,
     *,
     filename: str = "fap.log",
+    max_bytes: int = 2_000_000,
+    backups: int = 5,
     force: bool = False,
 ) -> logging.Logger:
     global _configured
@@ -33,12 +35,17 @@ def configure(
         try:
             Path(log_dir).mkdir(parents=True, exist_ok=True)
             rotating = logging.handlers.RotatingFileHandler(
-                Path(log_dir) / filename, maxBytes=2_000_000, backupCount=5, encoding="utf-8"
+                Path(log_dir) / filename,
+                maxBytes=max(1024, int(max_bytes)),
+                backupCount=max(0, int(backups)),
+                encoding="utf-8",
             )
             rotating.setFormatter(formatter)
             root.addHandler(rotating)
         except OSError:
             pass
+    if isinstance(level, str):
+        level = getattr(logging, level.upper(), logging.INFO)
     root.setLevel(level)
     _configured = True
     return logging.getLogger("fap")

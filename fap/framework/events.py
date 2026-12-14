@@ -54,6 +54,9 @@ class EventBus:
         if subscription in self._subs:
             self._subs.remove(subscription)
 
+    def off_owner(self, owner: str) -> int:
+        return self.off_plugin(owner)
+
     def off_plugin(self, plugin: str) -> int:
         before = len(self._subs)
         self._subs = [item for item in self._subs if item.plugin != plugin]

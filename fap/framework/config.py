@@ -14,31 +14,35 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
 DEFAULTS: Dict[str, Any] = {
-    # --- 连接 ---
+    # ---- 传输层 ----
     "appid": "",
     "appsecret": "",
-    "token": "",                  # 部分部署需要；留空则由 appid/secret 换取
+    "token": "",
     "sandbox": False,
-    "connect_qq": True,        # 插件托管旧机器人时应设 false，避免两条网关抢 AppID
-    # --- 框架行为 ---
-    "botname": "机器人",
-    "aliases": ["机器人"],
-    "command_prefix": "/",
+    "connect": True,
+    "connect_timeout_s": 20.0,
+    "max_chars": 1500,
+    "dedup_window_s": 300,
+    "send_retries": 1,
+    "markdown_auto": True,
+    "rate_limit_per_hour": 0,
+    # ---- 接入过滤 ----
     "group_enabled": True,
     "c2c_enabled": True,
     "allowlist_groups": [],
     "allowlist_c2c": [],
-    "max_chars": 1500,
-    "debounce_ms": 0,
-    "rate_limit_per_hour": 0,
-    "quiet_hours": "",
+    # ---- 运行时 ----
+    "command_prefix": "/",
     "plugins_dir": "plugins",
-    "enabled_plugins": [],        # 空 = 全部启用
+    "enabled_plugins": [],
     "state_dir": "session/state",
     "log_dir": "session/logs",
-    # --- GUI ---
+    "log_level": "INFO",
+    "log_max_bytes": 2000000,
+    "log_backups": 5,
+    # ---- 控制台 ----
     "gui": False,
-    "gui_mode": "app",         # app = 原生窗口套壳；web = 浏览器控制台
+    "gui_mode": "app",
     "gui_host": "127.0.0.1",
     "gui_port": 39080,
     "gui_token": "",
@@ -127,6 +131,11 @@ class Config:
         """插件配置段：plugins.<id>。（不存在时返回空字典）"""
         value = self.get("plugins." + name, {})
         return dict(value) if isinstance(value, dict) else {}
+
+    def resolve(self, value: str) -> Path:
+        """配置里的相对路径按配置文件所在目录展开。"""
+        path = Path(str(value))
+        return path if path.is_absolute() else (self.path.parent / path)
 
     def snapshot(self, *, mask_secrets: bool = True) -> Dict[str, Any]:
         self.reload()

@@ -66,6 +66,9 @@ class PluginManifest:
         )
 
 
+Manifest = PluginManifest        # 新名，旧名继续可用
+
+
 class PluginContext:
     """插件唯一入口：日志、配置、存储、命令、事件、定时器、GUI 页面。"""
 
@@ -172,8 +175,8 @@ class PluginContext:
         for name in self._jobs:
             self.scheduler.cancel(name)
         self._jobs.clear()
-        self.commands.unregister_plugin(self.id)
-        self.permissions.unregister_plugin(self.id)
+        self.commands.unregister_owner(self.id)
+        self.permissions.unregister_owner(self.id)
         self.settings.unregister_owner(self.id)
         gui = getattr(self.app, "gui", None)
         if gui is not None:
@@ -217,6 +220,7 @@ class PluginManager:
         self.plugins_dir = Path(plugins_dir)
         self.manifests: Dict[str, PluginManifest] = {}
         self.loaded: Dict[str, Plugin] = {}
+        self.failed: Dict[str, str] = {}
         self.contexts: Dict[str, PluginContext] = {}
 
     # -- 发现 ---------------------------------------------------------------
@@ -272,7 +276,11 @@ class PluginManager:
         plugin = plugin_class()
         context = PluginContext(self.app, manifest)
         plugin.ctx = context
-        await plugin.setup(context)
+        try:
+            await plugin.setup(context)
+        except Exception:
+            context._cleanup()          # 回滚半成品注册，避免留下孤儿命令
+            raise
         self.loaded[manifest.id] = plugin
         self.contexts[manifest.id] = context
         log.info("plugin loaded: %s v%s (%s)", manifest.id, manifest.version, manifest.name)
@@ -291,6 +299,7 @@ class PluginManager:
                 if plugin is not None:
                     loaded.append(plugin_id)
             except Exception as error:  # noqa: BLE001 - 一个插件坏掉不能拖垮整机
+                self.failed[plugin_id] = str(error)
                 log.exception("plugin %s failed to load: %s", plugin_id, error)
         return loaded
 
@@ -317,6 +326,45 @@ class PluginManager:
         for plugin_id in list(self.loaded.keys()):
             await self.unload(plugin_id)
 
+    def detail(self, plugin_id: str) -> Optional[Dict[str, Any]]:
+        """单个插件的完整信息：清单、命令、设置声明、状态。"""
+        manifest = self.manifests.get(plugin_id)
+        if manifest is None:
+            return None
+        return {
+            "id": manifest.id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "description": manifest.description,
+            "path": str(manifest.path),
+            "requires_gui": manifest.requires_gui,
+            "loaded": plugin_id in self.loaded,
+            "error": self.failed.get(plugin_id, ""),
+            "commands": [
+                {
+                    "name": command.name,
+                    "aliases": list(command.aliases),
+                    "usage": command.usage,
+                    "summary": command.summary,
+                    "scope": command.scope,
+                    "requires": command.requires,
+                }
+                for command in self.app.commands.unique()
+                if command.plugin == plugin_id
+            ],
+            "settings": [
+                {
+                    "key": spec.key,
+                    "label": spec.label,
+                    "kind": spec.kind,
+                    "default": spec.default,
+                    "help": spec.help,
+                    "choices": spec.choices,
+                }
+                for spec in self.app.settings.specs(plugin_id)
+            ],
+        }
+
     def status(self) -> List[Dict[str, Any]]:
         rows: List[Dict[str, Any]] = []
         for plugin_id, manifest in self.discover().items():
@@ -328,6 +376,8 @@ class PluginManager:
                     "description": manifest.description,
                     "loaded": plugin_id in self.loaded,
                     "requires_gui": manifest.requires_gui,
+                    "error": self.failed.get(plugin_id, ""),
+                    "settings": len(self.app.settings.specs(plugin_id)),
                     "commands": len([c for c in self.app.commands.unique() if c.plugin == manifest.id]),
                 }
             )

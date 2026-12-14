@@ -76,6 +76,11 @@ class Command:
     plugin: str = ""
     order: int = 100
 
+    @property
+    def owner(self) -> str:
+        """注册它的插件 id（内部字段名为 plugin，两种叫法都支持）。"""
+        return self.plugin
+
     def matches(self, word: str) -> bool:
         target = word.lower()
         return target == self.name.lower() or target in {alias.lower() for alias in self.aliases}
@@ -122,6 +127,7 @@ class CommandTable:
         requires: str = "",
         hidden: bool = False,
         plugin: str = "",
+        owner: str = "",
         order: int = 100,
     ) -> Callable[[Callable[[CommandContext], Awaitable[Any]]], Callable[[CommandContext], Awaitable[Any]]]:
         """装饰器写法：@table.command("ping", summary="测活")"""
@@ -137,13 +143,16 @@ class CommandTable:
                     scope=scope,
                     requires=requires,
                     hidden=hidden,
-                    plugin=plugin,
+                    plugin=plugin or owner,
                     order=order,
                 )
             )
             return handler
 
         return wrapper
+
+    def unregister_owner(self, owner: str) -> int:
+        return self.unregister_plugin(owner)
 
     def unregister_plugin(self, plugin_id: str) -> int:
         removed = 0

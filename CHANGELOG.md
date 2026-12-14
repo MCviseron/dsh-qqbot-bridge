@@ -13,6 +13,16 @@
 
 ---
 
+## [0.6.12] - 2026-12-12
+
+### 修复
+
+- **`/截图` 会把自己弹出的 pwsh 控制台拍进去**：`_capture_run()` 调 `powershell.exe` 跑 `window-capture.ps1` 时没传 `creationflags`，Windows 上每次都会弹一个控制台窗口（标题 `c:\windows\system32\windowspowershell…`），全屏/前台截图就把它截进画面。现补 `creationflags=_NO_WINDOW`（`CREATE_NO_WINDOW`），与 bot 其它子进程调用一致。`/窗口` 列表里那个 pwsh 条目也随之消失。
+
+### 测试
+
+- 新增 `bot/test_capture_nowindow.py`：断言截图子进程带 `CREATE_NO_WINDOW` 且仍能解析 `CAPTURED <path>`。
+
 ## [0.6.11] - 2026-12-12
 
 > **本版是 0.6.10 的回滚修正版。0.6.10 已标记为失败版本，请勿使用。**

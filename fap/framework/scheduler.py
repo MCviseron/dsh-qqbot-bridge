@@ -26,6 +26,16 @@ class Job:
     errors: int = 0
     field_meta: Dict[str, Any] = field(default_factory=dict)
 
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "owner": self.plugin,
+            "interval": self.interval,
+            "runs": self.runs,
+            "errors": self.errors,
+            "last_run": self.last,
+        }
+
 
 class Scheduler:
     def __init__(self) -> None:
@@ -58,11 +68,17 @@ class Scheduler:
         if job is not None and job.task is not None:
             job.task.cancel()
 
+    def cancel_owner(self, owner: str) -> int:
+        return self.cancel_plugin(owner)
+
     def cancel_plugin(self, plugin: str) -> int:
         names = [job.name for job in self._jobs.values() if job.plugin == plugin]
         for name in names:
             self.cancel(name)
         return len(names)
+
+    def snapshot(self) -> List[Dict[str, Any]]:
+        return [job.snapshot() for job in self._jobs.values()]
 
     def jobs(self) -> List[Job]:
         return list(self._jobs.values())

@@ -1504,8 +1504,10 @@ class DSHBot(Client):
         if out is not None:
             command += ["-Out", out]
         try:
+            # 不加 CREATE_NO_WINDOW 会弹一个 pwsh 控制台，全屏截图会把它自己拍进去
             process = await asyncio.create_subprocess_exec(
-                *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+                *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                creationflags=_NO_WINDOW,
             )
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=45)
         except (OSError, asyncio.TimeoutError) as error:

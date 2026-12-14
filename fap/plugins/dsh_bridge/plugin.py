@@ -32,7 +32,7 @@ from framework.settings import SettingSpec
 # 框架侧能自己实现的命令
 FRAMEWORK_COMMANDS = (
     ("dsh", ("桥接",), "[status|start|stop|restart|logs|panel|命令]", "桥接状态与启停"),
-    ("状态", ("status",), "", "读旧机器人面板的实时状态（需要它在线）"),
+    ("桥接状态", (), "", "读旧机器人面板的实时状态（需要它在线）"),
     ("日志", ("dsh-log",), "[行数]", "旧机器人日志尾部"),
     ("面板", ("panel",), "", "DSH 面板地址"),
 )
@@ -128,7 +128,7 @@ class DshBridgePlugin(Plugin):
         async def _panel(context) -> None:
             await context.say("DSH 面板：" + str(self.cfg("panel_url")) + "\n（机器人进程在跑时可用）")
 
-        @ctx.command("状态", aliases=("status",), summary="读旧机器人面板的实时状态", order=8)
+        @ctx.command("桥接状态", summary="读旧机器人面板的实时状态", order=8)
         async def _state(context) -> None:
             await context.say(await self.remote_state_text())
 
