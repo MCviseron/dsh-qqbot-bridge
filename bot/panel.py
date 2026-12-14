@@ -175,14 +175,17 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         known = set(runtime.snapshot().keys())
         unknown = sorted(k for k in patch.keys() if k not in known)
         if unknown:
-            # 新增设置项只在重启守护进程后才进 DEFAULTS；这里明确报出来，避免"保存了却没生效"。
-            log.warning("config keys ignored (not in this process's DEFAULTS): %s", ",".join(unknown))
+            # 新增设置项只在重启守护进程后才进 DEFAULTS。别丢：先写进 config.json，
+            # 面板上标成"重启后生效"，否则用户看到的就是"怎么保存都不成功"。
+            log.warning("config keys saved as pending (not in this process's DEFAULTS): %s", ",".join(unknown))
+            runtime.force_update({key: patch[key] for key in unknown})
         config = runtime.update(patch)
         return web.json_response({
             "ok": True,
             "config": runtime.snapshot(),
             "saved": len(config),
             "unknown": unknown,
+            "pending": unknown,
         })
 
     async def manage(request: web.Request) -> web.Response:

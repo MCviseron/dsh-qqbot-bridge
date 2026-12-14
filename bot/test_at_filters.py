@@ -71,5 +71,18 @@ _p.write_text(_json.dumps({"group_at_only": True}), encoding="utf-8")
 _snap = RuntimeConfig(path=_p).snapshot()
 check(_snap.get("group_at_cmd_only") is True, "旧配置迁移后，面板读到的 cmd_only 与生效值一致（true）")
 
+
+# 守护进程比 bot 代码旧时，新键会落在 unknown 里：必须写进 config.json（重启后生效），不能丢
+_p2 = Path(_tf.mkdtemp(prefix="qqbot-rt-old-")) / "config.json"
+_p2.write_text(_json.dumps({"group_at_only": False}), encoding="utf-8")
+_cfg = RuntimeConfig(path=_p2)
+_known = set(_cfg.snapshot().keys())
+check("group_at_cmd_only" in _known, "新进程的 DEFAULTS 认识 group_at_cmd_only")
+_cfg.force_update({"group_at_cmd_only": True, "some_future_key": 1})
+_raw = _json.loads(_p2.read_text(encoding="utf-8"))
+check(_raw.get("group_at_cmd_only") is True, "未知（旧进程）键也能落盘，不会被静默丢弃")
+check(_raw.get("some_future_key") == 1, "任意新键都能落盘，等重启后由新代码接管")
+check(_raw.get("group_at_only") is False, "落盘不会把已有配置改掉")
+
 print("ALL PASS" if failures == 0 else f"{failures} FAILED")
 sys.exit(0 if failures == 0 else 1)

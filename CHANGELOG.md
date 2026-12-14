@@ -13,6 +13,21 @@
 
 ---
 
+## [0.6.19] - 2026-12-14
+
+### 修复
+
+- **「仅接收@指令」保存不成功、且开关跟着「仅接收@消息」跳**：面板跑在**守护进程（supervisor）**里，而守护进程是旧代码起的——它的 `DEFAULTS` 里没有 `group_at_cmd_only`。于是 `POST /api/config` 把它算进 `unknown` 直接丢掉（`panel.py:176-180`），面板读回来的 `config` 也没有这个键 → 前端落到 `FALLBACK`（当时写的是「跟随 `group_at_only`」），表现就是「保存不成功 + 跟着另一个开关」。
+- **修法一（不再丢）**：`RuntimeConfig.force_update()` 把「本进程还不认识」的键照样写进 `config.json`，`panel.py` 对 `unknown` 键改用它并回 `pending`；面板提示改为「部分未生效…需要重启机器人进程」。等新代码接管后值就已经在文件里，不会白点一次。
+- **修法二（面板读回真值）**：`RuntimeConfig.reload()` 对 `group_at_cmd_only is None` 做迁移归一化，面板显示的开关 == 实际生效值，不会再出现「看着关着其实开着」。
+
+### 运维提示
+
+- 新增设置键需要**守护进程**也重启（只重启子进程不够）。本机已按 `ensureFresh` 的版本标记路径完成回收：`supervisor 13488 → 32440`，`/api/state` 现在能读到 `group_at_cmd_only`。
+
+### 测试
+
+- `bot/test_at_filters.py` 增加：未知键（旧进程）也能落盘、不动已有配置；迁移后面板值 == 生效值。
 ## [0.6.18] - 2026-12-14
 
 ### 新增

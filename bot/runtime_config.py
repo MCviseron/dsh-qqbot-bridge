@@ -182,6 +182,32 @@ class RuntimeConfig:
                 data[key] = (value[:4] + "****" + value[-2:]) if len(value) > 6 else ("****" if value else "")
         return data
 
+
+    def force_update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        """把「本进程 DEFAULTS 还不认识」的新键也写进 config.json。
+
+        守护进程（面板所在进程）比 bot 代码旧时，新版本才加的开关会落在 unknown 里；
+        直接丢掉会表现成「保存不成功、开关还跟着别的开关」。写进去等重启后生效才符合直觉。
+        只写文件，不改 DEFAULTS，所以对当前进程没有任何副作用。
+        """
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raw = {}
+        merged = dict(DEFAULTS)
+        if isinstance(raw, dict):
+            merged.update(raw)
+        for key, value in (patch or {}).items():
+            if key in SECRET_KEYS and isinstance(value, str) and value.strip() == "":
+                continue
+            merged[key] = value
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, self.path)
+        self.reload(force=True)
+        return merged
+
     def update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         """Persist a partial update; unknown keys and blank secrets are ignored."""
         current = self.snapshot(mask_secrets=False)
