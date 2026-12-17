@@ -38,6 +38,23 @@ QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，�
 - **媒体/审批发送前先闭合开放流**（`_seal_stream_before_send`），否则平台的单流限制会把流式帧打断。
 - **回环 HTTP ≠ 免鉴权**：DSH 0.3.0-rc1 起，`127.0.0.1:<webServer.port>` 上的插件路由要鉴权（实测 `/api/dsh-edit-file-workspace/move` → **401**）。宿主内能拿到的服务就**进程内直调**，不要绕 HTTP。
 
+### 3.1 本机运行形态（2026-12 确认，很重要）
+
+- **本机是「独立构建的机器人进程」，不是一键安装/下载出来的那份**。`~/.dsh/profiles/desktop/cordis.patch.yml` 里 `qq-bridge` 配的是 `botDir: D:\Program\QQ-Bot-Class\dsh-bot\bot`，且**没有 `install.json`**。
+- `plugin/lib/install.js` 的 `ensureFresh()` 第一条就是 `readInstall(...) === undefined → { updated:false, reason:'not installed' }`。→ **本机永远不会自动抄代码、也不会自动重启**。
+- 版本对不上时插件会每分钟打一行 `supervisor runs old code 0.6.21 != 0.6.22; recycling`，而 `restartBot()` 按 `config.dataDir/bot/state/*.pid` 找进程（本机实际在 `botDir/state/*.pid`）→ 找不到 → 空转。**这是已知现状，不是新 bug。**
+- 用户决定（2026-12）：**本机不接受自动同步**。不要再改 `ensureFresh` / `restartBot` 去“修”这个；新代码生效只能靠**用户手动重启机器人 / 重启 DSH**。
+- 发版后不要在本地验证“新版本已生效”——本机 `/health` 的 `code_version` 会一直是启动时的旧值，这是正常的。
+- 不要改 profile（硬约束 3）。判断本机是不是一键装：看有没有 `~/.dsh/profiles/desktop/.dsh/qq-bridge/install.json`；**没有就是独立进程**。
+
+### 3.2 工作方式约定（用户 2026-12 明确要求）
+
+1. **禁止连续发版本**：同一件事一次做完、验完再报；发现新问题先在本地改完攒成**一次**发布，不许“发一个版本 → 发现新问题 → 再发一个”。
+2. **拿不准的前提先问用户**，不要猜着改。例：这台机器是一键装的还是独立构建的、要不要自动同步、某个进程能不能杀。
+3. **不要把“进程在跑旧代码”当成故障去强杀进程**：本机不会自动同步，旧代码属正常。`taskkill /F`、`RunAs` 提权这类不可逆操作，必须先得到用户明确同意。
+4. 改代码前先确认根因（读源码/日志），改完给出**完整**方案；不能只修一半就提交。
+
+
 ## 4. 测试（改完必须全绿）
 
 ```powershell
