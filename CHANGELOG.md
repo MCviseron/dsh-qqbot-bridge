@@ -13,6 +13,31 @@
 
 ---
 
+## [0.6.24] - 2026-12-18
+
+### 修复
+
+- **重启/升级链路四个缺陷一起修**（详见 `AGENT.md` 与本节）：
+  1. 判活：Windows 的 `process.kill(pid, 0)` 对"已退出但句柄未回收"的僵尸进程会抛 `EPERM`，旧代码把 EPERM 当成"一定活着" → 旧 supervisor 早已退出还永远 `skip spawn`。现在 Node 侧统一用 `plugin/lib/proc.js: isProcessAlive()`（EPERM 时再用 `tasklist` 确认）；Python 侧 `_alive()` 改 `OpenProcess` + `GetExitCodeProcess == 259`。
+  2. `restartBot()` 找错目录：只读 `config.dataDir/bot/state/*.pid`，独立构建的机器（profile 里 `botDir` 指向仓库、没有 `install.json`）永远读不到 → 每分钟 `recycling` 空转。现在按 `install.json` → `config.botDir` → `dataDir/bot` 顺序解析，并叠加面板 `/health` 自报的 pid。
+  3. 幽灵实例：`_kill_tree()` 改返回 bool，杀不掉就**保留 pid 文件**（以前 `taskkill` 失败也 `unlink`，把唯一线索删了）；`_stray_bot_processes()` 现在认识相对命令行的 `-u main.py --run`，并按单实例端口 39063 的属主兜底。
+  4. `_claim_singleton()` 与 supervisor 启动对旧 pid 的等待从 0 改为**轮询最多约 10 秒 / 8 秒**：重启守护进程时新进程不会再被正在退出的旧进程挡在门外。
+
+### 新增
+
+- **设置页「重启」拆成两个按钮**：`重启机器人`（`/api/manage restart`，只换 child；凭据、机器人代码改动生效）与 `重启守护进程`（`restart_supervisor`，新 supervisor 拉起后旧进程 `os._exit`；面板与 `code_version` 随之更新）。后者有确认弹窗。
+- **版本不符时的自动回收只对一键安装过的机器生效**：没有 `install.json` 的独立构建机器只记一行 `waiting for a manual restart`，不再每分钟回收（按用户决定：本机不接受自动同步）。
+
+### 测试
+
+- `bot/test_singleton.py` 增补：判活（不存在 pid/自身）、`_port_owner`、`_kill_tree` 返回值、`_claim_singleton` 等待参数。
+- 新增 `bot/test_restart_supervisor.py`：面板放行 `restart_supervisor` 并转交 `control.perform`、老 `restart` 保持可用、未知 action 仍 400、按钮文案/action 成对存在。
+- 新增 `plugin/test/proc.test.mjs`：EPERM/ESRCH/pid<=0 的判活分支、独立构建不自动回收。
+
+### 文档
+
+- `AGENT.md` §3 补充两个重启按钮与判活规则；§3.1 更新为「版本不符只记日志，不再自动回收」。
+- `README.md` / `docs/CONFIG.md`：重启按钮语义、新增配置键需点「重启守护进程」。
 ## [0.6.23] - 2026-12-14
 
 ### 新增

@@ -4575,26 +4575,40 @@ def _read_pid(path: Path) -> Optional[int]:
 
 
 def _alive(pid: int) -> bool:
-    """Whether the process still exists (Windows: tasklist, else signal 0)."""
+    """Whether the process is still running. A zombie (exited but handle not
+    reaped yet) counts as dead: OpenProcess alone would say it exists."""
+    if pid <= 0:
+        return False
     try:
         if os.name == "nt":
-            result = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}"],
-                capture_output=True,
-                text=True,
-                creationflags=_NO_WINDOW,
-            )
-            return str(pid) in (result.stdout or "")
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return code.value == 259  # STILL_ACTIVE
+                return False
+            finally:
+                kernel32.CloseHandle(handle)
         os.kill(pid, 0)
         return True
     except OSError:
         return False
 
 
-def _kill_tree(pid: int) -> None:
-    """Terminate one process and its children (Windows taskkill, else SIGKILL)."""
+def _kill_tree(pid: int) -> bool:
+    """Terminate one process and its children (Windows taskkill, else SIGKILL).
+
+    Returns True when the process is gone afterwards. A kill can fail with access
+    denied (process started with higher privileges); callers must NOT drop their
+    bookkeeping (pid files) when that happens - that is how the orphan became
+    untraceable once.
+    """
     if pid <= 0:
-        return
+        return True
     try:
         if os.name == "nt":
             subprocess.run(
@@ -4607,6 +4621,10 @@ def _kill_tree(pid: int) -> None:
             os.kill(pid, signal.SIGKILL)
     except OSError as error:
         log.warning("could not stop pid %s: %s", pid, error)
+    gone = not _alive(pid)
+    if not gone:
+        log.warning("pid %s is still alive after kill (access denied?)", pid)
+    return gone
 
 
 
@@ -4650,29 +4668,71 @@ def _stray_bot_processes(bot_dir: Path) -> List[int]:
         if pid == os.getpid():
             continue
         lowered = (command or "").lower()
-        if "main.py" in lowered and "--run" in lowered and wanted in lowered:
+        if "main.py" not in lowered or "--run" not in lowered:
+            continue
+        # 绝对路径命中本目录；相对路径（cwd 就是 bot 目录，如手工 pythonw -u main.py --run）
+        # 也要算 —— 之前正是这种孤儿扫不到。
+        if wanted in lowered or "main.py" in lowered and (" -u main.py" in lowered or lowered.startswith("main.py") or "-m main.py" in lowered):
             stray.append(pid)
+    # 再按单实例端口兜底：占着 39063 的进程一定是机器人 child，不管命令行长什么样。
+    owner = _port_owner(BOT_SINGLETON_PORT)
+    if owner and owner != os.getpid() and owner not in stray:
+        stray.append(owner)
     return stray
 
 
-def _claim_singleton(port: int, tag: str) -> bool:
-    """独占绑定 127.0.0.1:<port>；抢不到说明已有实例在跑，调用方应直接退出。"""
+def _port_owner(port: int) -> int:
+    """PID listening on 127.0.0.1:<port> (Windows netstat), 0 when none."""
+    if os.name != "nt":
+        return 0
+    try:
+        result = subprocess.run(
+            ["netstat", "-ano", "-p", "TCP"],
+            capture_output=True,
+            text=True,
+            creationflags=_NO_WINDOW,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    needle = "127.0.0.1:%d " % port
+    for line in (result.stdout or "").splitlines():
+        if needle in line and "LISTENING" in line:
+            parts = line.split()
+            try:
+                return int(parts[-1])
+            except (ValueError, IndexError):
+                continue
+    return 0
+
+
+def _claim_singleton(port: int, tag: str, wait_s: float = 10.0) -> bool:
+    """独占绑定 127.0.0.1:<port>；抢不到说明已有实例在跑，调用方应直接退出。
+
+    "重启守护进程"时新 supervisor 在旧进程退出前几十毫秒就起来了，所以这里
+    多等几秒（最多 wait_s）轮询，避免自己人把自己人挡在门外。
+    """
     global _SINGLETON_SOCKET
     if _SINGLETON_SOCKET is not None:
         return True
     import socket
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        if os.name == "nt":
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        sock.bind(("127.0.0.1", port))
-        sock.listen(1)
-    except OSError as error:
-        sock.close()
-        print(f"[{tag}] another instance holds 127.0.0.1:{port} ({error}); exiting", flush=True)
-        return False
-    _SINGLETON_SOCKET = sock  # 进程活多久就握多久
-    return True
+    deadline = time.time() + max(0.0, wait_s)
+    while True:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind(("127.0.0.1", port))
+            sock.listen(1)
+        except OSError as error:
+            sock.close()
+            if time.time() >= deadline:
+                print(f"[{tag}] another instance holds 127.0.0.1:{port} ({error}); exiting", flush=True)
+                return False
+            time.sleep(0.25)
+            continue
+        _SINGLETON_SOCKET = sock  # 进程活多久就握多久
+        return True
 
 
 def reason_text(value: Any) -> str:
@@ -4849,8 +4909,14 @@ def supervise() -> int:
     # over desired_running (visible as a bot that starts and stops by itself).
     existing = _read_pid(SUPERVISOR_PID)
     if existing and existing != os.getpid() and _alive(existing):
-        print(f"[supervisor] already running as pid={existing}; exiting", flush=True)
-        return 0
+        # 有人要重启守护进程（stop 自己再起）时这里会短暂地看到旧 pid 还活着，等它退出。
+        for _ in range(80):
+            time.sleep(0.1)
+            if not _alive(existing):
+                break
+        else:
+            print(f"[supervisor] already running as pid={existing}; exiting", flush=True)
+            return 0
     if not _claim_singleton(SUPERVISOR_SINGLETON_PORT, "supervisor"):
         return 0
     # 上一个 supervisor 被强杀时，它的 child 会变成孤儿继续连 AppID（一条消息回两遍）。
@@ -4858,11 +4924,16 @@ def supervise() -> int:
     stale_child = _read_pid(CHILD_PID)
     if stale_child and stale_child != os.getpid() and _alive(stale_child):
         print(f"[supervisor] killing orphan bot pid={stale_child}", flush=True)
-        _kill_tree(stale_child)
-        CHILD_PID.unlink(missing_ok=True)
+        if _kill_tree(stale_child):
+            CHILD_PID.unlink(missing_ok=True)
+        else:
+            # 杀不掉（权限不足）时保留 pid 文件，别把唯一的线索删了。
+            print(f"[supervisor] could not kill orphan {stale_child}; keeping child.pid", flush=True)
     # pid 文件之外的幽灵实例（旧 supervisor 被强杀留下的 child）也一起清掉：
     # 它们同样连着 AppID，会让同一条消息被回多遍。
     for stray in _stray_bot_processes(ROOT):
+        if stray == stale_child and _alive(stray):
+            continue  # 上面已经处理过，且杀不掉
         print(f"[supervisor] killing stray bot pid={stray}", flush=True)
         _kill_tree(stray)
 
@@ -4969,6 +5040,42 @@ def supervise() -> int:
             kill_child()
             state["note"] = "已停止（不会自动拉起）"
             return "已停止（不会自动拉起）"
+        if action == "restart_supervisor":
+            # 真正换掉本进程（panel.py 是启动时加载的；只重启 child 不会换它）。
+            runtime.update({"desired_running": True})
+            STOP_FLAG.unlink(missing_ok=True)
+            kill_child()
+            try:
+                import subprocess as _sp
+
+                flags = _NO_WINDOW
+                if os.name == "nt":
+                    flags = _sp.DETACHED_PROCESS | _sp.CREATE_NEW_PROCESS_GROUP | _NO_WINDOW
+                # stdout/stderr 指到文件：supervisor 的 print 要落到日志里，
+                # DEVNULL 会把 [supervisor] 开头的启动/退出行全丢掉。
+                log_path = LOG_DIR / "supervisor.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(log_path, "ab") as handle:
+                    _sp.Popen(
+                        [sys.executable, "-u", str(Path(__file__).resolve()), "--supervise"],
+                        cwd=str(ROOT),
+                        stdout=handle,
+                        stderr=handle,
+                        stdin=_sp.DEVNULL,
+                        creationflags=flags,
+                        close_fds=True,
+                    )
+            except Exception as error:  # noqa: BLE001 - 起来失败至少别把当前进程弄死
+                state["note"] = f"守护进程重启失败：{error}"
+                return f"守护进程重启失败：{error}"
+
+            def _retire() -> None:
+                time.sleep(1.5)  # 先把 HTTP 回执发出去
+                os._exit(0)  # 不清理 pid 文件：新 supervisor 正在接管
+
+            threading.Thread(target=_retire, daemon=True).start()
+            state["note"] = "已请求重启守护进程（面板与版本随之更新）"
+            return "已请求重启守护进程（面板与版本随之更新）"
         runtime.update({"desired_running": True})
         STOP_FLAG.unlink(missing_ok=True)
         kill_child()

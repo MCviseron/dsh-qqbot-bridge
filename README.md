@@ -214,7 +214,7 @@ DSH 多模态输入。验证方式：发一张 64×64 纯红 PNG 问「什么颜
 
 设置页已经并入 DSH 左侧导航栏；机器人没启动时那里会提示“设置服务没有运行”。
 
-设置存在 `bot/config.json`，**改完立即生效**（机器人每 2 秒内重读，无需重启）；凭据除外，改完按「重启」。
+设置存在 `bot/config.json`，**改完立即生效**（机器人每 2 秒内重读，无需重启）；凭据除外，改完按「重启机器人」。改了 `runtime_config.py` 的默认值 / 换了 `panel.py`，要按「重启守护进程」（面板和 `code_version` 才会换新的）。
 
 | 分组 | 配置项 |
 |---|---|
@@ -224,5 +224,5 @@ DSH 多模态输入。验证方式：发一张 64×64 纯红 PNG 问「什么颜
 | 过滤与边界 | `group_allowlist` / `c2c_allowlist`（逗号分隔 openid，空=全部）、`bot_aliases`、`quiet_hours`（如 `23:30-07:00`，该时段不主动插话，@ 照回）、`rate_limit_per_hour`（每会话每小时上限，0=不限） |
 | 图片/文件 | `image_max_mb` / `image_cache_s` / `capture_enabled`（`/截图`、`/窗口` 是否可用） |
 | 凭据 | `appid` / `appsecret` / `bridge_url` / `bridge_token`（覆盖 .env，需重启） |
-| 进程 | 启动 / 重启 / 关闭（不拉起） |
+| 进程 | 启动 / 重启机器人（只换 child）/ 重启守护进程（连 panel 一起换）/ 关闭（不拉起） |
 | 面板 | `panel_host` / `panel_port` |

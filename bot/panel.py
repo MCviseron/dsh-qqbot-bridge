@@ -196,7 +196,7 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         except Exception:
             body = {}
         action = str((body or {}).get("action") or "")
-        if action not in {"start", "stop", "restart"}:
+        if action not in {"start", "stop", "restart", "restart_supervisor"}:
             return web.json_response({"ok": False, "error": "unknown action"}, status=400)
         message = await control.perform(action)
         return web.json_response({"ok": True, "action": action, "message": message, "bot": control.status()})

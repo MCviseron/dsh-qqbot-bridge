@@ -13,6 +13,7 @@ import { appendFile, mkdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Installer, readInstall, resolveSourceDir } from './install.js'
+import { isProcessAlive } from './proc.js'
 import { HttpBridge } from './server.js'
 import { ConversationStore } from './store.js'
 
@@ -126,27 +127,51 @@ export function apply(ctx, rawConfig) {
   // pythonw 下 sys.stdout 是 None 会让 print 抛错，因此用 pipe 接管输出写进这里。
   // 机器人进程是旧代码时，/api/config 里没有新加的键（面板就会显示"关闭 + 空白"）。
   // 所以代码一更新就重启一次机器人，让新代码与新配置键生效。
+  // 真正跑着的机器人目录：profile 里配的 botDir 优先，其次 install.json 的安装目录，
+  // 最后才是 dataDir/bot（一键安装的默认）。之前只认 dataDir/bot：独立构建的机器
+  // （botDir 指向仓库）读不到 pid，recycling 就永远空转。
+  const resolveBotDir = async () => {
+    try {
+      const installed = await readInstall(config.dataDir)
+      if (typeof installed?.botDir === 'string' && installed.botDir !== '') return installed.botDir
+    } catch (error) { /* 读不到 install.json 就回落 config.botDir */ }
+    if (typeof config.botDir === 'string' && config.botDir !== '') return config.botDir
+    return join(config.dataDir, 'bot')
+  }
+
   const restartBot = async () => {
     // 必须连 supervisor 一起结束：panel.py 跑在 supervisor 里，/api/manage restart
     // 只重启 child，supervisor 不重启就永远加载旧 panel（表现为只有 today/7d 有数据）。
     // 结束 supervisor+child 后，下一轮 ensureBot 会用新代码重新拉起。
+    const fsSync = await import('node:fs')
+    const botDir = await resolveBotDir()
+    const pids = new Set()
     for (const name of ['supervisor.pid', 'child.pid']) {
-      let pid = 0
       try {
-        pid = Number.parseInt((await import('node:fs')).readFileSync(join(config.dataDir, 'bot', 'state', name), 'utf8').trim(), 10)
-      } catch (error) {
-        continue
-      }
-      if (Number.isInteger(pid) && pid > 0) {
-        try {
-          process.kill(pid)
-          log(`bot pid ${pid} stopped so the refreshed code can start`)
-        } catch (error) {
-          if (error !== null && typeof error === 'object' && error.code === 'EPERM') {
-            log(`bot pid ${pid} cannot be signalled (EPERM); the orphan guard will retire it`)
-          }
-          // 其它情况：已经退出
+        const pid = Number.parseInt(fsSync.readFileSync(join(botDir, 'state', name), 'utf8').trim(), 10)
+        if (Number.isInteger(pid) && pid > 0) pids.add(pid)
+      } catch (error) { /* 文件不存在 */ }
+    }
+    // 面板 /health 自报的 pid 最权威（覆盖 pid 文件过期/换了目录的情况）
+    try {
+      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/health`, { signal: AbortSignal.timeout(3000) })
+      if (response.ok) {
+        const doc = await response.json()
+        for (const pid of [doc?.bot?.supervisor, doc?.bot?.pid]) {
+          if (Number.isInteger(pid) && pid > 0) pids.add(pid)
         }
+      }
+    } catch (error) { /* 面板不可达就按 pid 文件来 */ }
+    if (pids.size === 0) log(`bot restart: no pid found under ${botDir}/state (panel unreachable)`)
+    for (const pid of pids) {
+      try {
+        process.kill(pid)
+        log(`bot pid ${pid} stopped so the refreshed code can start`)
+      } catch (error) {
+        if (error !== null && typeof error === 'object' && error.code === 'EPERM') {
+          log(`bot pid ${pid} cannot be signalled (EPERM); the orphan guard will retire it`)
+        }
+        // 其它情况：已经退出
       }
     }
     return false
@@ -164,17 +189,7 @@ export function apply(ctx, rawConfig) {
         return 0
       }
     }
-    const alive = (pid) => {
-      if (!Number.isInteger(pid) || pid <= 0) return false
-      try {
-        process.kill(pid, 0)
-        return true
-      } catch (error) {
-        // EPERM：进程还在，只是没权限发信号（跨权限级启动的旧实例）——
-        // 必须当成"在跑"，否则会再 spawn 一个 supervisor，两个机器人同时连 AppID。
-        return error !== null && typeof error === 'object' && error.code === 'EPERM'
-      }
-    }
+    const alive = (pid) => isProcessAlive(pid)
     const supervisor = readPid('supervisor.pid')
     if (alive(supervisor)) return supervisor
     // 只有 child 活着说明 supervisor 已经没了：它是孤儿，同样连着 AppID。
@@ -1230,8 +1245,16 @@ export function apply(ctx, rawConfig) {
         const doc = await response.json().catch(() => ({}))
         const running = typeof doc.code_version === 'string' ? doc.code_version : ''
         if (running !== '' && pluginVersion !== '' && running !== pluginVersion) {
-          log(`supervisor runs old code ${running} != ${pluginVersion}; recycling`)
-          await restartBot()
+          // 回收只对「一键安装过」的机器生效：那种机器 ensureFresh 会把新代码抄过去。
+          // 独立构建的机器（没有 install.json）按用户约定不接受自动同步 —— 硬回收只会
+          // 每分钟杀一次同一个旧版本，永远追不上。只记一行日志，等用户手动重启。
+          const installed = await readInstall(config.dataDir)
+          if (installed === undefined) {
+            log(`supervisor runs ${running} but plugin is ${pluginVersion}; this host is not one-click installed, waiting for a manual restart`)
+          } else {
+            log(`supervisor runs old code ${running} != ${pluginVersion}; recycling`)
+            await restartBot()
+          }
         }
         return
       }

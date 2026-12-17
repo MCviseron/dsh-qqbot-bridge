@@ -469,9 +469,13 @@ window.__ModuleLoader__.load({
       }
 
       const manage = async function (action) {
+        if (action === "restart_supervisor") {
+          const ok = typeof window.confirm !== "function" || window.confirm("重启守护进程会短暂断开面板和机器人（约几秒），之后用什么版本取决于磁盘上的代码。继续？")
+          if (!ok) return
+        }
         setBusy(true)
         try { const result = await call("/api/manage", { method: "POST", body: JSON.stringify({ action: action }) }); setMessage(result.message || action); await load() }
-        catch (error) { setMessage("操作失败") }
+        catch (error) { setMessage(action === "restart_supervisor" ? "已发出重启，面板正在重连…" : "操作失败") }
         setBusy(false)
       }
 
@@ -957,7 +961,8 @@ window.__ModuleLoader__.load({
             message ? h("div", { style: T.hint }, message) : null,
             h("div", { style: T.actions },
               h("button", { style: Object.assign({}, T.btn, T.btnPrimary), disabled: busy, onClick: function () { manage("start") } }, "启动"),
-            h("button", { style: T.btn, disabled: busy, onClick: function () { manage("restart") } }, "重启"),
+            h("button", { style: T.btn, disabled: busy, onClick: function () { manage("restart") } }, "重启机器人"),
+            h("button", { style: T.btn, disabled: busy, onClick: function () { manage("restart_supervisor") } }, "重启守护进程"),
             h("button", { style: T.btn, disabled: busy, onClick: function () { manage("stop") } }, "关闭（不拉起）"),
             h("button", { style: T.btn, onClick: function () { window.open("https://q.qq.com/qqbot/", "_blank", "noopener") } }, "QQ 开放平台"),
             h("button", {

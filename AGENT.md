@@ -30,7 +30,9 @@ QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，�
 
 - **单实例**：插件靠 `<botDir>/state/{supervisor,child}.pid` 判定；windowless 启动只能用 `pythonw.exe`（`creationflags` 不是 Node spawn 选项，`detached:true` 会让 `CREATE_NO_WINDOW` 失效）。
 - **配置来源**：面板写的是**机器人**配置（`bot/config.json` → `RuntimeConfig`）；插件自己的设置（接管审批/提问、超时）走 `plugin` 的 `POST /settings`，存在插件数据目录 `settings.json`。两者别混。
-- **进程与代码版本**：`panel.py` 启动时冻结 `code_version` 并上报 `/health`；`ensureBot` 用它识破「进程活着但跑旧代码」并回收 supervisor。刷新代码后必须连 **supervisor** 一起重启，只重启 child 不加载新 `panel.py`。
+- **进程与代码版本**：`panel.py` 启动时冻结 `code_version` 并上报 `/health`；`ensureBot` 用它识破「进程活着但跑旧代码」，**仅对一键安装过的机器**（有 `install.json`）回收 supervisor。刷新代码后必须连 **supervisor** 一起重启，只重启 child 不加载新 `panel.py`。
+- **设置页的两个重启按钮**：`重启机器人`（`/api/manage restart`，只换 child，凭据/机器人代码改动生效）与 `重启守护进程`（`restart_supervisor`，拉起新 supervisor 后当前进程 `os._exit`，面板与 `code_version` 随之更新）。换 `panel.py` 或新增配置键必须用后者。
+- **判活**：Windows 上不能用 `process.kill(pid, 0)` 的 EPERM 断定「还活着」——僵尸进程也报 EPERM。统一走 `plugin/lib/proc.js` 的 `isProcessAlive()`（Python 侧 `main.py:_alive()` 用 `OpenProcess` + `GetExitCodeProcess == 259`）。
 - **设置页布局铁律**：动 `client.js` 前先读 [`plugin/docs/settings-ui-rules.md`](plugin/docs/settings-ui-rules.md)；新键必须能读回（面板 `FALLBACK`）、开关必须贴着自己的输入框、表情包分区在保存按钮**上方**。`plugin/test/settings-ui.test.mjs` 在 CI 里守这些。
 - **分组**：DSH 侧栏按 `workspace.json` 的 `sessionIds` 分组，**不是**按 cwd。只用 cwd 建会话 → 显示「未分组」；必须 attach 到 workspace（`workspaceRegistry`，进程内直调，`attachWorkspace()`）。
 - **分组时的搬家**：`/分组`（以及自动分组遇到已有会话）先试「保留上下文搬家」，那条回环路由在 0.3.0-rc.1 上恒 401 → **兜底是在分组目录里新建会话**（丢上下文）再 attach。0.3.0 移除了 live 会话的安全关闭接口，所以「会话还开着时把它搬走」这条路本身没人能做到，别为此再改。
@@ -43,7 +45,7 @@ QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，�
 - **本机是「独立构建的机器人进程」，不是一键安装/下载出来的那份**。`~/.dsh/profiles/desktop/cordis.patch.yml` 里 `qq-bridge` 配的是 `botDir: D:\Program\QQ-Bot-Class\dsh-bot\bot`，且**没有 `install.json`**。
 - `plugin/lib/install.js` 的 `ensureFresh()` 第一条就是 `readInstall(...) === undefined → { updated:false, reason:'not installed' }`。→ **本机永远不会自动抄代码、也不会自动重启**。
 - 版本对不上时插件会每分钟打一行 `supervisor runs old code 0.6.21 != 0.6.22; recycling`，而 `restartBot()` 按 `config.dataDir/bot/state/*.pid` 找进程（本机实际在 `botDir/state/*.pid`）→ 找不到 → 空转。**这是已知现状，不是新 bug。**
-- 用户决定（2026-12）：**本机不接受自动同步**。不要再改 `ensureFresh` / `restartBot` 去“修”这个；新代码生效只能靠**用户手动重启机器人 / 重启 DSH**。
+- 用户决定（2026-12）：**本机不接受自动同步**。`ensureFresh` 对没有 `install.json` 的机器仍返回 `not installed`；版本不符时 `ensureBot` 只记一行 `waiting for a manual restart`，**不再每分钟回收**（0.6.24 起）。新代码生效只能靠**用户手动重启机器人 / 重启 DSH**（或设置页的「重启守护进程」）。
 - 发版后不要在本地验证“新版本已生效”——本机 `/health` 的 `code_version` 会一直是启动时的旧值，这是正常的。
 - 不要改 profile（硬约束 3）。判断本机是不是一键装：看有没有 `~/.dsh/profiles/desktop/.dsh/qq-bridge/install.json`；**没有就是独立进程**。
 

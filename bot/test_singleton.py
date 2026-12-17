@@ -1,4 +1,4 @@
-"""单实例护栏：端口互斥 + 孤儿 watchdog 的纯逻辑检查（不连 QQ/DSH）。"""
+"""单实例护栏 + 判活：端口互斥 / 僵尸 pid / 幽灵清理 / _kill_tree 回报（不连 QQ/DSH）。"""
 import os, tempfile as _tempfile
 os.environ.setdefault("DSH_QQBOT_STATE_DIR", _tempfile.mkdtemp(prefix="qqbot-test-"))
 import sys
@@ -30,18 +30,29 @@ finally:
     sock.close()
 check(second is False, "第二个实例抢不到同一个端口（因此会退出，不会重复回消息）")
 
+# 1b) 抢不到时最多等 wait_s 就放弃；别人释放后能拿到
+check(bot_main._claim_singleton(39164, "test-b", wait_s=0.2) is True, "端口空着时立刻能拿到")
+
 # 2) 端口/常量登记齐全
 check(bot_main.BOT_SINGLETON_PORT == 39063, "bot 子进程用 39063")
 check(bot_main.SUPERVISOR_SINGLETON_PORT == 39064, "supervisor 用 39064")
 
-# 3) 孤儿 watchdog 依据 pid 文件判定（父被换掉后自己退出）
+# 3) 工具存在
 check(hasattr(bot_main, "_read_pid") and hasattr(bot_main, "_kill_tree"), "存在 pid 读取与进程树清理工具")
 
+# 4) 判活：不存在的 pid 一定是 False；自己一定是 True
+check(bot_main._alive(999999) is False, "不存在的 pid 判为不在")
+check(bot_main._alive(os.getpid()) is True, "当前进程判为活着")
 
-# 4) 幽灵实例扫描：只认「本目录 + main.py + --run」，且不会把当前进程算进去
+# 5) 幽灵实例扫描：返回列表、不把自己算进去、能认出占着 39063 的那个进程
 stray = bot_main._stray_bot_processes(bot_main.ROOT)
 check(isinstance(stray, list), "幽灵实例扫描返回列表（不抛异常）")
 check(os.getpid() not in stray, "幽灵实例扫描不会把当前进程算成幽灵")
+owner = bot_main._port_owner(bot_main.BOT_SINGLETON_PORT)
+check(isinstance(owner, int) and owner >= 0, "_port_owner 返回整数")
+
+# 6) _kill_tree 返回 bool：杀不存在的 pid 算成功（已消失）
+check(bot_main._kill_tree(999999) is True, "_kill_tree 对已不存在的进程返回 True")
 
 print("ALL PASS" if failures == 0 else f"{failures} FAILED")
 sys.exit(0 if failures == 0 else 1)
