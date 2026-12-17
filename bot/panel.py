@@ -250,9 +250,9 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
             except (OSError, ValueError):
                 profiles = {}
             return web.json_response({"ok": True, "groups": profiles})
-        if action not in ("mute", "kick", "members", "mute_state", "group", "muted", "member", "stats"):
+        if action not in ("mute", "kick", "members", "mute_state", "group", "muted", "member", "stats", "send_file"):
             return web.json_response(
-                {"ok": False, "error": "action must be one of mute/kick/members/mute_state/group/muted/member/stats"},
+                {"ok": False, "error": "action must be one of mute/kick/members/mute_state/group/muted/member/stats/send_file"},
                 status=400,
             )
         request_id = str((body or {}).get("id") or uuid.uuid4())
@@ -265,7 +265,16 @@ def build_app(control: Any, runtime: RuntimeConfig, token: str) -> web.Applicati
         # 不能把一条 done 的请求改回 pending，否则机器人会再执行一次。
         if not target.exists():
             target.write_text(json.dumps({**body, "id": request_id, "status": "pending"}, ensure_ascii=False), encoding="utf-8")
-        deadline = time.time() + 15
+        # 发文件要上传整份文件，15 秒不够；send_file_timeout_s 这个键以前没人用，
+        # 正好拿来当上传的等待上限。其余动作保持 15 秒。
+        wait_s = 15.0
+        if action == "send_file":
+            try:
+                wait_s = float(runtime.get("send_file_timeout_s") or 60)
+            except (TypeError, ValueError):
+                wait_s = 60.0
+            wait_s = max(10.0, min(wait_s, 300.0))
+        deadline = time.time() + wait_s
         while time.time() < deadline:
             await asyncio.sleep(0.4)
             try:

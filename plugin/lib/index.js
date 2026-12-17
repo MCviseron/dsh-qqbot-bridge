@@ -561,7 +561,7 @@ export function apply(ctx, rawConfig) {
     parts.push('', isGroup && !isOwner
       ? '（这是群聊：像真人一样回 1~3 句口语。想清楚再说完，不要复述工具过程。）'
       : '（先直接回答，别铺垫；默认简短，需要细节时再用 Markdown 展开。）')
-    parts.push('', '（QQ 侧支持 Markdown 渲染：标题/列表/代码块/表格都能用，表情符号可以直接用。要把本地图片或文件发给对方，先把文件写到工作目录里，再在回复里单独一行写 [[send_file: 绝对路径]]，机器人会把它作为文件发出。）')
+    parts.push('', '（QQ 侧支持 Markdown 渲染：标题/列表/代码块/表格都能用，表情符号可以直接用。要把本地图片或文件发给对方，先把文件写到工作目录里，然后调用 qq_send_file 工具发送（path 传绝对路径）；这样能立刻知道发成功没有。老写法 [[send_file: 绝对路径]] 仍然可用，但拿不到结果。）')
     // 人设只在会话的第一条消息里出现一次，之后靠会话历史记住
     if (typeof persona === 'string' && persona.trim() !== '') parts.push('', '人设：', persona.trim())
     return parts.join('\n')
@@ -1689,6 +1689,42 @@ export function apply(ctx, rawConfig) {
             }
           }
           return { ok: result.ok === true, member: args?.member, error: result.error }
+        },
+      },
+      {
+        name: "qq_send_file",
+        description: "把本地图片或文件发到当前 QQ 会话（或指定会话）。发成功返回 message_id；失败返回 error/code/trace_id。",
+        parameters: {
+          type: "object", additionalProperties: false,
+          required: ["path"],
+          properties: {
+            path: { type: "string", description: "本地文件的绝对路径（必须在机器人允许发送的目录内）" },
+            convKey: { type: "string", description: "可选。目标会话，如 group:XXXX 或 c2c:XXXX；留空表示当前会话" },
+          },
+        },
+        async execute(args, exec) {
+          const sessionId = String(exec?.agent?.session?.id ?? exec?.agent?.id ?? "")
+          const fromSession = sessionId === "" ? undefined : store.convOf(sessionId)
+          const convKey = String(args?.convKey || fromSession || "")
+          if (convKey === "") {
+            return { ok: false, error: "拿不到当前会话，请显式传 convKey（如 group:XXXX）" }
+          }
+          const result = await adminCall({
+            action: "send_file",
+            convKey,
+            path: String(args?.path || ""),
+          })
+          return {
+            ok: result.ok === true,
+            file: result.file,
+            file_type: result.file_type,
+            message_id: result.message_id,
+            convKey: result.convKey || convKey,
+            error: result.ok === true ? undefined : result.error,
+            code: result.code,
+            status: result.status,
+            trace_id: result.trace_id,
+          }
         },
       },
     ]

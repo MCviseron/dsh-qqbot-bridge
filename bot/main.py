@@ -2095,8 +2095,12 @@ class DSHBot(Client):
                 http.base_url = previous
             self._persist_streams()
 
-    async def _send_file(self, target: Target, path: str) -> bool:
-        """Upload one local file into the conversation as a QQ media message."""
+    async def _send_file_report(self, target: Target, path: str) -> Dict[str, Any]:
+        """Upload one local file and report what the platform said (id on success, error details on failure).
+
+        模型通过 qq_send_file 工具拿到这份结果；老的 [[send_file: …]] 标记路径只看 ok。
+        """
+        name = Path(path).name
         file_type = FILE_TYPES.get(Path(path).suffix.lower(), 4)
         try:
             if target.kind == "group":
@@ -2107,15 +2111,43 @@ class DSHBot(Client):
                 result = await self.api.upload_c2c_media(
                     user_openid=target.openid, file_path=path, file_type=file_type, srv_send_msg=True
                 )
-            self._pool_sent(target, result, f"[文件] {Path(path).name}")
+            self._pool_sent(target, result, f"[文件] {name}")
         except Exception as error:  # noqa: BLE001 - platform rejects unsupported media
-            log.warning("file send failed (%s, type=%s): %s", Path(path).name, file_type, error)
-            return False
+            log.warning("file send failed (%s, type=%s): %s", name, file_type, error)
+            report: Dict[str, Any] = {
+                "ok": False,
+                "file": name,
+                "file_type": file_type,
+                "convKey": target.conv_key,
+                "error": str(error) or type(error).__name__,
+            }
+            # SDK 的 APIError 带 status / code(err_code) / trace_id，原样交给模型，
+            # 别再只剩一句 str(error) —— 平台拒绝时这几个字段才是能查的线索。
+            for field in ("code", "status", "trace_id"):
+                value = getattr(error, field, None)
+                if value not in (None, ""):
+                    report[field] = value
+            return report
         self._bump("files_sent")
         self._bump("files_image" if file_type == 1 else "files_doc")
-        self._timeline("file", Path(path).name)
-        log.info("sent file %s (type=%s) to %s", Path(path).name, file_type, target.conv_key)
-        return True
+        self._timeline("file", name)
+        log.info("sent file %s (type=%s) to %s", name, file_type, target.conv_key)
+        if isinstance(result, dict):
+            message_id = str(result.get("id") or "")
+        else:
+            message_id = str(getattr(result, "id", "") or "")
+        return {
+            "ok": True,
+            "file": name,
+            "file_type": file_type,
+            "convKey": target.conv_key,
+            "message_id": message_id,
+        }
+
+    async def _send_file(self, target: Target, path: str) -> bool:
+        """Upload one local file into the conversation as a QQ media message."""
+        report = await self._send_file_report(target, path)
+        return bool(report.get("ok"))
 
     async def _seal_stream_before_send(self, conv_key: str) -> None:
         """Close an open stream first: a media/approval message interrupts it."""
@@ -2760,6 +2792,34 @@ class DSHBot(Client):
             return (False, "只有主人能使用群管理功能（最近没有主人的指令）")
         return (True, "")
 
+    async def _tool_send_file(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """qq_send_file 工具的执行体：路径校验 → 平台上传 → 原样回报结果。"""
+        conv_key = str(payload.get("convKey") or "")
+        raw_path = str(payload.get("path") or "").strip()
+        if not conv_key.startswith(("group:", "c2c:")):
+            return {"status": "done", "ok": False, "error": "convKey 必须是 group:… 或 c2c:…"}
+        if not raw_path:
+            return {"status": "done", "ok": False, "error": "path 不能为空"}
+        target = self.targets.get(conv_key) or self._target_from_key(conv_key)
+        if target is None:
+            return {"status": "done", "ok": False, "error": "找不到该会话"}
+        allowed = self._allowed_file(raw_path)
+        if allowed is None:
+            candidate = Path(raw_path).expanduser()
+            if not candidate.exists():
+                reason = "文件不存在"
+            elif candidate.is_dir():
+                reason = "这是个目录，不是文件"
+            else:
+                reason = "路径不在允许目录内，或是被禁止外发的文件"
+            log.warning("qq_send_file refused %s: %s", raw_path, reason)
+            return {"status": "done", "ok": False, "error": reason, "file": candidate.name}
+        # 平台同一会话只允许一个开放流：媒体消息会打断进行中的流。
+        # 工具调用通常正好落在两段正文之间（流已封口），但万一还有流开着，先封口再发。
+        await self._seal_stream_before_send(conv_key)
+        report = await self._send_file_report(target, allowed)
+        return {"status": "done", **report}
+
     async def _admin_loop(self) -> None:
         """Execute group-admin requests queued by the panel/tools (mute / kick / members)."""
         outbox = STATE_DIR / "admin"
@@ -2778,7 +2838,8 @@ class DSHBot(Client):
                             # 上次执行到一半进程崩了：running 超时才回收，避免无限重复禁言
                             if status_now == "running":
                                 started = float(payload.get("_claimed_at") or 0)
-                                if time.time() - started > 120:
+                                stale_after = 300 if payload.get("action") == "send_file" else 120
+                                if time.time() - started > stale_after:
                                     log.warning("admin job %s stuck in running; dropping", path.name)
                                     try:
                                         path.write_text(
@@ -2804,6 +2865,28 @@ class DSHBot(Client):
                             if action in ("group", "muted", "member", "stats"):
                                 result = await self._info_action(action, payload)
                                 path.write_text(json.dumps({**payload, **result}, ensure_ascii=False), encoding="utf-8")
+                                continue
+                            if action == "send_file":
+                                # 模型发起的发文件（qq_send_file 工具）：不看"主人最近说过话"，
+                                # 那是群管动作的门槛；这里看的是路径白名单 + 会话合法。
+                                # 上传可能要几十秒：丢到后台任务，别把同一队列里的禁言/踢人卡住。
+                                queued = dict(payload)
+
+                                async def _finish_send(job_path=path, job_payload=queued):
+                                    try:
+                                        outcome = await self._tool_send_file(job_payload)
+                                    except Exception as error:  # noqa: BLE001 - report, never kill the loop
+                                        log.exception("send_file failed: %s", error)
+                                        outcome = {"status": "done", "ok": False, "error": str(error) or type(error).__name__}
+                                    try:
+                                        job_path.write_text(json.dumps({**job_payload, **outcome}, ensure_ascii=False), encoding="utf-8")
+                                    except OSError:
+                                        pass
+                                    log.info("send_file -> %s", "ok" if outcome.get("ok") else outcome.get("error"))
+
+                                task = asyncio.create_task(_finish_send())
+                                self._bg_tasks.add(task)
+                                task.add_done_callback(self._bg_tasks.discard)
                                 continue
                             allowed, why = self._admin_allowed(payload)
                             if not allowed:
@@ -3196,6 +3279,19 @@ class DSHBot(Client):
         self._persist_streams()
         return True
 
+    def _mark_streamed(self, conv_key: str, state: Dict[str, Any]) -> None:
+        """把这回合记成「已经流式送出」，好让 turn/end 的耐久回复被抑制。"""
+        if state.get("turn_id"):
+            # 分段 id 形如 <turnId>#<n>：按基准 turnId 记账，
+            # 这样 turn/end 的耐久回复会被判定为"已经流式送出"而不再重发。
+            base_turn = str(state["turn_id"]).split("#", 1)[0]
+            self._streamed_turns[base_turn] = time.time()
+            if len(self._streamed_turns) > 50:
+                for stale in sorted(self._streamed_turns, key=self._streamed_turns.get)[:10]:
+                    self._streamed_turns.pop(stale, None)
+        else:
+            self._suppress_reply.add(conv_key)
+
     async def _close_stream(self, conv_key: str) -> bool:
         """Strictly seal the open stream: exactly one final frame, then forget it."""
         state = self._streams.pop(conv_key, None)
@@ -3261,8 +3357,15 @@ class DSHBot(Client):
                     state["text"] += delta
             if not clean_marks(str(state["text"])).strip():
                 if final:
+                    was_delivered = int(state.get("index", 0)) > 0
                     self._streams.pop(conv_key, None)
                     self._persist_streams()
+                    if was_delivered:
+                        # 这段只发了 [[send_file:…]]（工具化之后老标记仍可能出现）：
+                        # 别让回合末的耐久回复再来补一句，否则「⚠ 有文件没发出去」这类
+                        # 提示会因为"文本被清空"被重复发一遍。
+                        self._spawn_files(conv_key, str(state.get("text") or ""))
+                        self._mark_streamed(conv_key, state)
                 return
             if final:
                 ok = await self._close_stream(conv_key)
@@ -3279,16 +3382,7 @@ class DSHBot(Client):
                 delivered = int(state.get("index", 0)) > 0 or fallback_sent
                 if delivered:
                     self._spawn_files(conv_key, str(state.get("text") or ""))
-                    if state.get("turn_id"):
-                        # 分段 id 形如 <turnId>#<n>：按基准 turnId 记账，
-                        # 这样 turn/end 的耐久回复会被判定为"已经流式送出"而不再重发。
-                        base_turn = str(state["turn_id"]).split("#", 1)[0]
-                        self._streamed_turns[base_turn] = time.time()
-                        if len(self._streamed_turns) > 50:
-                            for stale in sorted(self._streamed_turns, key=self._streamed_turns.get)[:10]:
-                                self._streamed_turns.pop(stale, None)
-                    else:
-                        self._suppress_reply.add(conv_key)
+                    self._mark_streamed(conv_key, state)
                 if ok:
                     log.info("stream finished (%d chars, %d frame(s)) for %s", len(state["text"]), state["index"], conv_key)
                 return

@@ -48,6 +48,8 @@
 | `pool_ttl_s` / `pool_max` | `1800` / `100` | 消息池窗口（引用解析 / 撤回 / 插话判断共用） |
 
 > 历史消息与消息池转写都带 `[HH:MM]` 时间戳；模型可用 `qq_history` 工具（插件注册）按关键词/会话检索最近 200 条带时间戳的历史。
+>
+> 发图片/文件：模型调用 `qq_send_file(path, convKey?)`（插件注册）→ 插件 POST 面板 `/api/admin {action:send_file}` → 机器人上传后写回回执。成功返回 `message_id`，失败返回 `error`/`code`/`status`/`trace_id`。老的 `[[send_file: 绝对路径]]` 标记仍然可用，但拿不到结果。
 
 ### 群聊节奏
 | 键 | 默认 | 说明 |

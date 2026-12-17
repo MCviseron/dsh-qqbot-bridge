@@ -13,6 +13,29 @@
 
 ---
 
+## [0.6.23] - 2026-12-14
+
+### 新增
+
+- **`qq_send_file` 工具**：DSH（模型）可以直接调用它把本地图片/文件发到 QQ，返回值里带平台回执。老写法 `[[send_file: 绝对路径]]` 保留，仍可用。
+  - 入参：`path`（必填，绝对路径）+ `convKey`（可选，`group:…`/`c2c:…`；不传就按 `exec.agent.session.id` 反查到当前会话）。
+  - 返回：`{ ok, file, file_type, convKey, message_id }`；失败时 `{ ok:false, error, code, status, trace_id }`（SDK 的 `APIError` 字段原样带回，不再只剩一句 `str(error)`）。
+  - 路径白名单沿用 `_allowed_file()`（目录越界、目录本身、`.env`/`config.json` 一律拒）。
+
+### 改动
+
+| 文件 | 逻辑 |
+|---|---|
+| `bot/main.py` | `_send_file_report()`：上传并返回结构化回执（成功带 `message_id`，失败带 `code/status/trace_id`）；`_send_file()` 变薄，只返回 bool（老标记路径不变）。`_tool_send_file()`：工具执行体（convKey 校验 → `_allowed_file` → 先封口流 → 上传）。`_admin_loop` 认得 `action=send_file`，**丢后台任务**跑（不占队列，不卡禁言/踢人），`running` 超时放宽到 300s。 |
+| `bot/panel.py` | `/api/admin` 的 action 白名单加 `send_file`；等待上限改成读 `send_file_timeout_s`（默认 60s，之前这个配置键没人用），其余动作仍是 15s。 |
+| `plugin/lib/index.js` | 注册 `qq_send_file`（在 `adminTools` 里，走现成的 `adminCall` → 39062）；提示词改成优先用工具。 |
+| `bot/test_send_file_tool.py`（新） | 成功回执 / 群与私聊分流 / 平台拒绝带 code/status/trace_id / 目录白名单 / 非法参数 / 老路径回归。 |
+| `plugin/test/send-file-tool.test.mjs`（新） | 工具已注册、参数要求 path、会话反查、显式 convKey 覆盖、失败回执透传、无会话上下文时明确报错。 |
+| `docs/CONFIG.md` | 补 `qq_send_file` 的说明。 |
+
+### 已知行为
+
+- 发文件前会先把该会话进行中的流**封口**（平台同一会话只允许一个开放流），之后模型继续输出的文字会开一个新气泡。
 ## [0.6.22] - 2026-12-14
 
 ### 修复
