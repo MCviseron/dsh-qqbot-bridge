@@ -256,16 +256,28 @@ window.__ModuleLoader__.load({
       }
       const [pluginSettings, setPluginSettings] = React.useState(null)
       const [settingsNote, setSettingsNote] = React.useState("")
+      const [modelCatalog, setModelCatalog] = React.useState(null)
+      const [modelNote, setModelNote] = React.useState("")
+      // 手填输入框的同步草稿：blur 可能紧跟在最后一次按键后，不能等 state 重渲染
+      const modelDraft = React.useRef({})
+      // 最近一次服务端确认的值：乐观态写失败时回到这里（手填输入框在 blur 前已经改过 state，不能回滚到“当前 state”）
+      const confirmedSettings = React.useRef(null)
       const savePluginSetting = async function (key, next) {
-        const previous = pluginSettings
+        const previous = confirmedSettings.current || pluginSettings
         const optimistic = Object.assign({}, pluginSettings || {}, { [key]: next })
         setPluginSettings(optimistic)
         try {
           const result = await bridgeSettings({ action: "write", patch: { [key]: next } })
-          if (result && result.ok === true) { setPluginSettings(result.settings); setSettingsNote("") }
-          else { setPluginSettings(previous); setSettingsNote("保存失败：" + ((result && result.error) || "未知错误")) }
+          if (result && result.ok === true) {
+            confirmedSettings.current = result.settings
+            setPluginSettings(result.settings)
+            setSettingsNote("")
+          } else {
+            setPluginSettings(previous)
+            setSettingsNote("保存失败：" + ((result && result.error) || "未知错误"))
+          }
         } catch (error) {
-          // 乐观态回滚：写失败/断网时开关回到写之前的值，而不是停在假成功上
+          // 乐观态回滚：写失败/断网时回到上一次确认过的值，而不是停在假成功上
           setPluginSettings(previous)
           setSettingsNote("连不上宿主插件（39061），确认插件已加载")
         }
@@ -287,8 +299,27 @@ window.__ModuleLoader__.load({
         void (async function () {
           try {
             const result = await bridgeSettings({ action: "read" })
-            if (result && result.ok === true) setPluginSettings(result.settings)
+            if (result && result.ok === true) { confirmedSettings.current = result.settings; setPluginSettings(result.settings) }
           } catch (error) { setSettingsNote("读取插件开关失败（39061 未就绪）") }
+        })()
+      }, [])
+      React.useEffect(function () {
+        void (async function () {
+          try {
+            const result = await bridgeSettings({ action: "catalog" })
+            if (result && result.ok === true && result.catalog) {
+              setModelCatalog(result.catalog)
+              const failures = Array.isArray(result.catalog.failures) ? result.catalog.failures : []
+              const groups = Array.isArray(result.catalog.groups) ? result.catalog.groups : []
+              setModelNote(groups.length === 0
+                ? ("模型目录是空的" + (failures.length > 0 ? "（" + failures.map(function (item) { return item.name + ": " + item.message }).join("; ") + "）" : "") + "，已改为手动填写")
+                : "")
+            }
+            else { setModelCatalog(null); setModelNote("模型目录不可用（" + ((result && result.error) || "宿主未提供") + "），已改为手动填写") }
+          } catch (error) {
+            setModelCatalog(null)
+            setModelNote("连不上宿主插件（39061），模型已改为手动填写")
+          }
         })()
       }, [])
 
@@ -430,6 +461,7 @@ window.__ModuleLoader__.load({
         // 旧机器人进程的 config 里没有这个键：先按「仅@消息」的当前值兜底，升级后语义一致
         group_at_cmd_only: state.config && state.config.group_at_only === true,
         takeoverAllSessions: false, questionChannel: false, approvalTimeoutMs: 150000,
+        modelGroup: { provider: "", model: "", reasoningEffort: "" }, modelC2c: { provider: "", model: "", reasoningEffort: "" },
       }
       const value = function (key) {
         if (key in draft) return draft[key]
@@ -941,6 +973,91 @@ window.__ModuleLoader__.load({
           }))
       }
 
+      // 模型路由：群聊与私聊各自一套 provider / model / 推理强度。
+      // 值存在宿主插件 settings.json（不属于机器人配置）；改完下一条消息起对该通道的会话重新 selectModel。
+      const modelRow = function (key, title, hint) {
+        const current = pluginValue(key) || {}
+        const provider = typeof current.provider === "string" ? current.provider : ""
+        const model = typeof current.model === "string" ? current.model : ""
+        const effort = typeof current.reasoningEffort === "string" ? current.reasoningEffort : ""
+        const groups = modelCatalog !== null && modelCatalog !== undefined && Array.isArray(modelCatalog.groups) ? modelCatalog.groups : []
+        const catalogReady = modelCatalog !== null && modelCatalog !== undefined && groups.length > 0
+        const group = groups.filter(function (item) { return item.id === provider })[0]
+        const models = group && Array.isArray(group.models) ? group.models : []
+        const entry = models.filter(function (item) { return item.id === model })[0]
+        const efforts = entry && entry.reasoning && Array.isArray(entry.reasoning.efforts) ? entry.reasoning.efforts : []
+        const selectStyle = Object.assign({}, T.input, { width: 170, textAlign: "left" })
+        const field = function (label, control) {
+          return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } },
+            h("span", { style: T.hint }, label), control)
+        }
+        const option = function (value, label) {
+          return h("option", { key: value === "" ? "__empty" : value, value: value }, label)
+        }
+        const manual = function (name, placeholder) {
+          const edit = function (next) {
+            const base = modelDraft.current[key] || Object.assign({ provider: "", model: "", reasoningEffort: "" }, current)
+            const updated = Object.assign({}, base, { [name]: next })
+            modelDraft.current[key] = updated
+            const copy = Object.assign({}, pluginSettings || {})
+            copy[key] = updated
+            setPluginSettings(copy)
+          }
+          const commit = function () {
+            const now = modelDraft.current[key] || Object.assign({ provider: "", model: "", reasoningEffort: "" }, current)
+            delete modelDraft.current[key]
+            void savePluginSetting(key, now)
+          }
+          return h("input", {
+            key: name, placeholder: placeholder, style: Object.assign({}, T.input, { width: 128, textAlign: "left" }),
+            value: String(current[name] || ""),
+            onChange: function (event) { edit(event.target.value) },
+            onBlur: commit,
+          })
+        }
+        const controls = []
+        if (!catalogReady) {
+          controls.push(field("provider", manual("provider", "跟随 profile（留空）")))
+          controls.push(field("model", manual("model", "跟随 profile（留空）")))
+          controls.push(field("effort", manual("reasoningEffort", "模型默认（留空）")))
+        } else {
+          const providerSelect = h("select", {
+            style: selectStyle, value: provider, "aria-label": title + " provider",
+            onChange: function (event) { void savePluginSetting(key, { provider: event.target.value, model: "", reasoningEffort: "" }) },
+          },
+            option("", "跟随 profile（默认）"),
+            provider !== "" && !group ? option(provider, "（不在目录）" + provider) : null,
+            groups.map(function (item) { return option(item.id, item.name ? item.name + " (" + item.id + ")" : item.id) }))
+          controls.push(field("provider", providerSelect))
+          const modelSelect = h("select", {
+            style: selectStyle, value: model, "aria-label": title + " model", disabled: provider === "",
+            onChange: function (event) { void savePluginSetting(key, { provider: provider, model: event.target.value, reasoningEffort: "" }) },
+          },
+            option("", provider === "" ? "—" : "选择模型"),
+            model !== "" && !entry ? option(model, "（不在目录）" + model) : null,
+            models.map(function (item) { return option(item.id, item.name ? item.name + " (" + item.id + ")" : item.id) }))
+          controls.push(field("model", modelSelect))
+          const effortSelect = h("select", {
+            style: selectStyle, value: effort, "aria-label": title + " 推理强度", disabled: model === "" || efforts.length === 0,
+            onChange: function (event) { void savePluginSetting(key, { provider: provider, model: model, reasoningEffort: event.target.value }) },
+          },
+            option("", efforts.length === 0 ? "此模型无推理强度" : "模型默认" + (entry && entry.reasoning && entry.reasoning.defaultEffort ? "（" + entry.reasoning.defaultEffort + "）" : "")),
+            effort !== "" && !efforts.some(function (item) { return item.id === effort }) ? option(effort, "（不在目录）" + effort) : null,
+            efforts.map(function (item) { return option(item.id, item.name ? item.name + " (" + item.id + ")" : item.id) }))
+          controls.push(field("effort", effortSelect))
+        }
+        const profile = (pluginSettings && pluginSettings.modelProfile) || {}
+        const profileText = profile.provider ? (profile.provider + "/" + profile.model + " · 强度 " + (profile.reasoningEffort || "模型默认")) : "profile 未配置模型"
+        const status = provider === ""
+          ? (profile.provider ? ("跟随 profile：" + profileText) : "未指定模型（profile 里也没配）：不钉模型，沿用 DSH 会话默认")
+          : (model === "" ? "已选 provider " + provider + "，还需选择模型（目前沿用 profile）" : ("当前：" + provider + "/" + model + " · 强度 " + (effort || "模型默认")))
+        return h("div", { key: key, style: T.card },
+          h("div", { style: T.cardHead },
+            h("span", { style: T.cardTitle }, title),
+            h("span", { style: T.hint }, hint)),
+          h("div", { style: Object.assign({}, T.actions, { gap: 12 }) }, controls),
+          h("div", { style: T.hint }, status))
+      }
       if (tab === "dashboard") {
         return h("div", { style: T.page }, h("style", { key: "qq-scroll-css" }, SCROLLBAR_CSS), h("div", { style: T.inner }, tabBar, dashboardView()))
       }
@@ -1058,6 +1175,11 @@ window.__ModuleLoader__.load({
                 onChange: function (event) { setValue(item[0], event.target.value) },
               }))
           }),
+          h("div", { style: T.sectionTitle }, "模型路由（按群聊 / 私聊分别指定；跟随 profile 时不钉）"),
+          modelNote ? h("div", { style: T.hint }, modelNote) : null,
+          modelRow("modelGroup", "群聊模型", "QQ 群聊会话使用的模型；留空跟随 profile"),
+          modelRow("modelC2c", "私聊模型", "QQ 单聊会话使用的模型；留空跟随 profile"),
+          h("div", { style: T.hint }, "改完立即生效：该通道的会话在下一条消息会重新 selectModel（不用重启插件）。"),
           h("div", { style: T.sectionTitle }, "审批与提问"),
           h(Row, { key: "takeover", title: "接管所有会话的审批与提问", hint: "关（默认）= 只管 QQ 会话的审批与提问，其它会话回落 GUI；开 = GUI 会话、子代理的审批与提问都投到你的私聊。改完立即生效，不需要点保存" },
             h(Switch, { checked: !!pluginValue("takeoverAllSessions"), label: "接管所有会话", onChange: function (next) { void savePluginSetting("takeoverAllSessions", next) } })),

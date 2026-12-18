@@ -105,7 +105,7 @@ export function apply(ctx, rawConfig) {
 
   const store = new ConversationStore(config.statePath)
   const bridge = new HttpBridge({ host: config.host, port: config.port, token: config.token, log })
-  /** @type {{ sessionController?: any }} */
+  /** @type {{ sessionController?: any, modelController?: any }} */
   const host = {}
   /** Live per-session turn capture: sessionId → { texts, tools }. */
   const turns = new Map()
@@ -115,8 +115,8 @@ export function apply(ctx, rawConfig) {
   const callArguments = new Map()
   /** Pending approval questions: approvalId → finish(outcome). */
   const approvals = new Map()
-  /** Sessions this process already applied the model selection to. */
-  const selected = new Set()
+  /** Sessions this process applied a model selection to: sessionId → pinned selection signature. */
+  const selected = new Map()
   // 每个 Session 只塞一次人设：新会话、以及 /新会话|/分组 这类由 rebind 建出来的会话
   // 都算「没收到过」，否则 rebind 建完再发消息时 freshSession 已是 false，人设永远不生效。
   const personaSent = new Set()
@@ -687,9 +687,33 @@ export function apply(ctx, rawConfig) {
 
   bridge.setOnPull(markPull)
 
-  // 插件自己的开关（接管所有会话 / 提问通道 / 审批超时）存在 <dataDir>/settings.json，
+  // 插件自己的开关（接管所有会话 / 提问通道 / 审批超时 / 按通道模型路由）存在 <dataDir>/settings.json，
   // 面板经 /settings 读写。它们不属于机器人配置：写进 bot/config.json 只会得到 unknown，不会生效。
   const SETTINGS_KEYS = new Set(['takeoverAllSessions', 'questionChannel', 'approvalTimeoutMs'])
+  // Per-channel model routing (group / c2c) owned by the settings panel.
+  const MODEL_KEYS = new Set(['modelGroup', 'modelC2c'])
+  const cleanModelSelection = (value) => {
+    if (value === null || typeof value !== 'object') return undefined
+    const provider = typeof value.provider === 'string' ? value.provider.trim() : ''
+    const model = typeof value.model === 'string' ? value.model.trim() : ''
+    const reasoningEffort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+    if (provider === '') return { provider: '', model: '', reasoningEffort: '' }
+    return { provider, model, reasoningEffort }
+  }
+  const profileModelSelection = () => {
+    const provider = typeof config.modelProvider === 'string' ? config.modelProvider.trim() : ''
+    const model = typeof config.model === 'string' ? config.model.trim() : ''
+    if (provider === '' || model === '') return undefined
+    const reasoningEffort = typeof config.reasoningEffort === 'string' ? config.reasoningEffort.trim() : ''
+    return { provider, model, reasoningEffort }
+  }
+  const EMPTY_MODEL_SELECTION = { provider: '', model: '', reasoningEffort: '' }
+  /** Effective model routing for one QQ conversation: panel value first, profile value second. */
+  const modelForConv = (convKey) => {
+    const explicit = cleanModelSelection(config[convKey.startsWith('group:') ? 'modelGroup' : 'modelC2c'])
+    if (explicit !== undefined && explicit.provider !== '' && explicit.model !== '') return explicit
+    return profileModelSelection() ?? EMPTY_MODEL_SELECTION
+  }
   const settingsFile = () => join(config.dataDir, 'settings.json')
   const readSettingsFromDisk = async () => {
     try {
@@ -697,6 +721,11 @@ export function apply(ctx, rawConfig) {
       const saved = JSON.parse(await fs.readFile(settingsFile(), 'utf8'))
       const out = {}
       for (const [key, value] of Object.entries(saved || {})) {
+        if (MODEL_KEYS.has(key)) {
+          const cleaned = cleanModelSelection(value)
+          if (cleaned !== undefined) out[key] = cleaned
+          continue
+        }
         if (!SETTINGS_KEYS.has(key)) continue
         if (key === 'approvalTimeoutMs') {
           const number = Number(value)
@@ -710,15 +739,35 @@ export function apply(ctx, rawConfig) {
       return {}
     }
   }
+  // Only explicit values live in settings.json: an unset channel must stay unset so
+  // it keeps following the profile, and saving an unrelated switch must not freeze
+  // the profile's model selection into the file.
   const currentSettings = () => {
     const out = {}
     for (const key of SETTINGS_KEYS) out[key] = config[key]
+    for (const key of MODEL_KEYS) {
+      const explicit = cleanModelSelection(config[key])
+      if (explicit !== undefined) out[key] = explicit
+    }
+    return out
+  }
+  // Response view: explicit channel choices as stored (an unset channel stays
+  // absent so the panel shows "follow profile"), plus the read-only profile
+  // fallback it follows. Never written to disk.
+  const effectiveSettings = (values) => {
+    const out = Object.assign({}, values)
+    out.modelProfile = profileModelSelection() ?? EMPTY_MODEL_SELECTION
     return out
   }
   const saveSettings = async (patch) => {
     const fs = await import('node:fs/promises')
     const merged = Object.assign(currentSettings(), await readSettingsFromDisk())
     for (const [key, value] of Object.entries(patch && typeof patch === 'object' ? patch : {})) {
+      if (MODEL_KEYS.has(key)) {
+        const cleaned = cleanModelSelection(value)
+        if (cleaned !== undefined) merged[key] = cleaned
+        continue
+      }
       if (!SETTINGS_KEYS.has(key)) continue
       if (key === 'approvalTimeoutMs') {
         const number = Number(value)
@@ -732,9 +781,11 @@ export function apply(ctx, rawConfig) {
     await fs.writeFile(settingsFile(), JSON.stringify(merged, null, 2), 'utf8')
     for (const [key, value] of Object.entries(merged)) config[key] = value
     log(`plugin settings saved: ${JSON.stringify(merged)}`)
-    return merged
+    // The receipt always carries the effective view (unset channel = profile value),
+    // while settings.json above keeps only explicit choices.
+    return effectiveSettings(merged)
   }
-  void (async () => {
+  const settingsLoaded = (async () => {
     const saved = await readSettingsFromDisk()
     for (const [key, value] of Object.entries(saved)) config[key] = value
     if (Object.keys(saved).length > 0) log(`plugin settings loaded: ${JSON.stringify(saved)}`)
@@ -808,6 +859,7 @@ export function apply(ctx, rawConfig) {
     },
     inbound: async (body) => {
       await ready
+      await settingsLoaded
       const convKey = typeof body?.convKey === 'string' ? body.convKey.trim() : ''
       const text = typeof body?.text === 'string' ? body.text : ''
       const images = Array.isArray(body?.images) ? body.images : []
@@ -882,20 +934,24 @@ export function apply(ctx, rawConfig) {
       await store.bind(convKey, sessionId, typeof body?.approvalTarget === 'string' ? body.approvalTarget : undefined)
         sessionToConv.set(String(sessionId), convKey)
 
-      // Casual chat is latency-bound: pin the session to the configured model /
-      // reasoning effort once, without losing the Session's history.
-      if (!selected.has(sessionId) && config.modelProvider !== '' && config.model !== '') {
+      // Casual chat is latency-bound: pin each Session to the model routed for
+      // its channel (group / c2c). Re-pin when the routing changed; a failure is
+      // not remembered so the next message retries.
+      const routedModel = modelForConv(convKey)
+      const routedSignature = routedModel.provider !== '' && routedModel.model !== ''
+        ? `${routedModel.provider}/${routedModel.model}/${routedModel.reasoningEffort}`
+        : ''
+      if (routedSignature !== '' && selected.get(sessionId) !== routedSignature) {
         try {
           await sessionController.selectModel({
             sessionId,
-            provider: config.modelProvider,
-            model: config.model,
-            ...(config.reasoningEffort !== '' ? { reasoningEffort: config.reasoningEffort } : {}),
+            provider: routedModel.provider,
+            model: routedModel.model,
+            ...(routedModel.reasoningEffort !== '' ? { reasoningEffort: routedModel.reasoningEffort } : {}),
           })
-          log(`model pinned for ${sessionId}: ${config.modelProvider}/${config.model} effort=${config.reasoningEffort || 'default'}`)
-          selected.add(sessionId)
+          log(`model pinned for ${sessionId} (${routedModel.provider}/${routedModel.model} effort=${routedModel.reasoningEffort || 'default'})`)
+          selected.set(sessionId, routedSignature)
         } catch (error) {
-          // 失败不记已处理：下一条消息重试
           log(`selectModel failed for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
@@ -1207,7 +1263,18 @@ export function apply(ctx, rawConfig) {
         const merged = await saveSettings(body?.patch)
         return { ok: true, settings: merged }
       }
-      return { ok: true, settings: Object.assign(currentSettings(), await readSettingsFromDisk()) }
+      if (action === 'catalog') {
+        const controller = host.modelController
+        if (controller === undefined || typeof controller.catalog !== 'function') {
+          return { ok: false, error: '模型目录不可用（宿主没有 modelController）' }
+        }
+        try {
+          return { ok: true, catalog: await controller.catalog() }
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      }
+      return { ok: true, settings: effectiveSettings(Object.assign(currentSettings(), await readSettingsFromDisk())) }
     },
     approval: async (body) => {
       const approvalId = typeof body?.approvalId === 'string' ? body.approvalId : ''
@@ -1842,5 +1909,16 @@ export function apply(ctx, rawConfig) {
   ctx.inject(['sessionController'], (sctx) => {
     host.sessionController = sctx.sessionController
     log('sessionController attached')
+  })
+
+  // Model catalog service: optional (older hosts lack it); the panel falls back
+  // to manual provider/model input when it is missing.
+  ctx.inject(['modelController'], (mctx) => {
+    try {
+      host.modelController = mctx.modelController ?? (typeof mctx.get === 'function' ? mctx.get('modelController') : undefined)
+    } catch (error) {
+      host.modelController = undefined
+    }
+    if (host.modelController !== undefined) log('modelController attached')
   })
 }

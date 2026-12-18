@@ -29,7 +29,8 @@ QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，�
 ## 3. 关键机制（改之前必须知道）
 
 - **单实例**：插件靠 `<botDir>/state/{supervisor,child}.pid` 判定；windowless 启动只能用 `pythonw.exe`（`creationflags` 不是 Node spawn 选项，`detached:true` 会让 `CREATE_NO_WINDOW` 失效）。
-- **配置来源**：面板写的是**机器人**配置（`bot/config.json` → `RuntimeConfig`）；插件自己的设置（接管审批/提问、超时）走 `plugin` 的 `POST /settings`，存在插件数据目录 `settings.json`。两者别混。
+- **配置来源**：面板写的是**机器人**配置（`bot/config.json` → `RuntimeConfig`）；插件自己的设置（接管审批/提问、超时、按通道模型路由 `modelGroup` / `modelC2c`）走 `plugin` 的 `POST /settings`，存在插件数据目录 `settings.json`。两者别混。
+- **模型路由**：每个 QQ 会话在 inbound 时按 `group:*` / `c2c:*` 取 `settings.json` 的 `modelGroup` / `modelC2c`，没指定就跟随 profile 的 `modelProvider/model/reasoningEffort`，都没配则不钉。插件记 `sessionId → 上次钉的签名`，设置变了该通道会话在下一条消息重新 `selectModel`。模型目录经 `ctx.inject(['modelController'])` 直调 `catalog()`，不要绕回环 HTTP。
 - **进程与代码版本**：`panel.py` 启动时冻结 `code_version` 并上报 `/health`；`ensureBot` 用它识破「进程活着但跑旧代码」，**仅对一键安装过的机器**（有 `install.json`）回收 supervisor。刷新代码后必须连 **supervisor** 一起重启，只重启 child 不加载新 `panel.py`。
 - **设置页的两个重启按钮**：`重启机器人`（`/api/manage restart`，只换 child，凭据/机器人代码改动生效）与 `重启守护进程`（`restart_supervisor`，拉起新 supervisor 后当前进程 `os._exit`，面板与 `code_version` 随之更新）。换 `panel.py` 或新增配置键必须用后者。
 - **判活**：Windows 上不能用 `process.kill(pid, 0)` 的 EPERM 断定「还活着」——僵尸进程也报 EPERM。统一走 `plugin/lib/proc.js` 的 `isProcessAlive()`（Python 侧 `main.py:_alive()` 用 `OpenProcess` + `GetExitCodeProcess == 259`）。
@@ -73,6 +74,7 @@ python -u check_await.py          # 静态守卫：不得 await 同步函数
 node --test test/smoke.mjs test/plugin.test.mjs
 node --test test/takeover.test.mjs test/autogroup.test.mjs test/refresh.test.mjs
 node --test test/settings-ui.test.mjs test/install.test.mjs test/audit-plugin.test.mjs
+node --test test/model-routing.test.mjs test/proc.test.mjs test/send-file-tool.test.mjs
 ```
 
 Python 解释器：`C:\Users\25639\.conda\envs\ChatClone-BotPy\python.exe`。

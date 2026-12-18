@@ -104,7 +104,7 @@
 | `statePath` | 系统临时目录 | 会话映射持久化 |
 | `approvalTimeoutMs` | `150000` | 审批超时；超时动作由 `approvalDefault`（默认 `reject`）决定 |
 | `contextLines` | `12` | 群聊滚动上下文行数 |
-| `modelProvider` / `model` / `reasoningEffort` | 空 | 固定桥接会话使用的模型 |
+| `modelProvider` / `model` / `reasoningEffort` | 空 | 桥接会话的兜底模型。设置页「模型路由」里没给某通道指定模型时用它；三项都留空则不钉模型，沿用 DSH 会话默认 |
 | `autoStartBot` | `true` | 插件启动时顺带拉起 `bot/main.py --supervise` |
 | `streamEnabled` / `streamIntervalMs` | `true` / `250` | 插件侧把 token 增量推给机器人 |
 | `quoteContextChars` | `300` | 提示词里被引用原文的长度上限 |
@@ -114,7 +114,8 @@
 ## 4. 设置页
 
 - **DSH 左侧导航栏「QQ 机器人」** —— 开关、数字、凭据、启停按钮、实时日志（最近 200 行）；
-- DSH 内：设置 → 「QQ 机器人」——同一批开关（官方样式、官方 token），与网页设置**并存**，改哪个都生效。
+- DSH 内：设置 → 「QQ 机器人」——同一批开关（官方样式、官方 token），与网页设置**并存**，改哪个都生效
+- **模型路由**：「模型路由」分区给群聊 / 私聊分别选 provider → model → 推理强度。下拉项来自宿主 `modelController.catalog()`，目录不可用时退回手填。值存在插件数据目录的 `settings.json` 的 `modelGroup` / `modelC2c`，不在 `bot/config.json`；留空 = 跟随 profile 的 `modelProvider/model/reasoningEffort`。改完该通道已绑定的会话在**下一条消息**重新 `selectModel`，另一通道不受影响；要彻底不钉模型就把 profile 那三项也留空。。
 ## 群聊 @ 人的实现与限制（对齐官方 text-chain 文档）
 
 | 能力 | 嵌入文本 | 支持的消息类型 | 条件 |

@@ -13,6 +13,26 @@
 
 ---
 
+## [0.7.0] - 2026-12-19
+
+### 新增
+
+- **模型路由面板可配，按群聊 / 私聊分开**：设置页新增「模型路由」分区，群聊（`group:*`）与私聊（`c2c:*`）各自可选 provider → model → 推理强度。
+  - 选项来自宿主 `modelController.catalog()`（插件经 `ctx.inject(['modelController'])` 进程内直调，新增 `/settings` 的 `action: catalog`），不用手敲 id；目录不可用或为空时自动退回三个手填输入框。
+  - 面板值存插件自己的 `<dataDir>/settings.json`（`modelGroup` / `modelC2c`），不写机器人配置；未指定（provider 为空）时跟随 profile 的 `modelProvider` / `model` / `reasoningEffort`。
+  - 改完立即生效：插件事先记下每个 Session 上次钉的选择，设置变化后该通道的会话在下一条消息重新 `selectModel` 一次；另一通道不受影响。清空回到 profile 也会重新钉回 profile 的选择。
+  - 只选了 provider 还没选 model 时不发 `selectModel`（继续沿用 profile），避免把半截路由钉进会话。
+  - `/settings` 读写仍要求 `x-qqbridge-settings: 1` 头；`action=read/write` 回执额外带只读的 `modelProfile`（profile 兜底值），供面板显示「跟随 profile：…」。
+
+### 测试
+
+- 新增 `plugin/test/model-routing.test.mjs`：profile 继承、首次钉、未变不重钉、按通道覆盖与重新钉、只影响该通道、清空回落 profile、半截选择不钉、目录代理、settings.json 只存显式值、非法 patch 忽略。
+- `plugin/test/settings-ui.test.mjs` 增补：`modelGroup` / `modelC2c` 必须有 `FALLBACK`、两个控件与分区存在且位于「审批与提问」之前、面板请求 `action: catalog`。
+
+### 文档
+
+- `README.md` / `docs/CONFIG.md` / `plugin/README.md` / `plugin/docs/settings-ui-rules.md` / `AGENT.md`：说明按通道模型路由、配置位置与生效时机。
+
 ## [0.6.24] - 2026-12-18
 
 ### 修复

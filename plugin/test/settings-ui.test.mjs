@@ -48,6 +48,18 @@ check(stickerAt > 0, '存在表情包分区')
 check(stickerAt < saveAt, '表情包分区在保存按钮之前（用户指定）')
 check(saveAt < logAt, '运行日志排在保存按钮之后')
 
+// 模型路由：按通道可配，键必须在 FALLBACK 里（宿主旧版本时也不显示空白）
+for (const key of ['modelGroup', 'modelC2c']) {
+  check(fallback.includes(key), 'FALLBACK 覆盖 ' + key)
+}
+check(source.includes('modelRow("modelGroup"'), '存在群聊模型控件')
+check(source.includes('modelRow("modelC2c"'), '存在私聊模型控件')
+const modelAt = source.indexOf('模型路由（按群聊 / 私聊分别指定')
+const approvalAt = source.indexOf('审批与提问')
+check(modelAt > 0, '存在模型路由分区')
+check(modelAt < approvalAt, '分区顺序：模型路由 → 审批与提问')
+check(source.includes('action: "catalog"'), '面板向宿主请求模型目录')
+
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' 项设置页规则被违反，见 plugin/docs/settings-ui-rules.md')
   process.exit(1)

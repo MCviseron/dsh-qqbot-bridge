@@ -47,6 +47,9 @@ DeepSeek Harness Host 插件：把 QQ 会话映射成 DSH Session。
 | `statePath` | `$DSH_HOME/qq-bridge/state.json` | 会话映射持久化 |
 | `approvalTimeoutMs` | 180000 | 审批等待上限，超时按 `approvalDefault` |
 | `approvalDefault` | reject | 超时结果 |
+| `modelProvider` / `model` / `reasoningEffort` | 空 | 未在设置页给某通道指定模型时的兜底（三项都空 = 不钉模型） |
+
+设置页「模型路由」可按群聊 / 私聊分别指定模型（`settings.json` 的 `modelGroup` / `modelC2c`，下拉来自宿主 `modelController.catalog()`，目录不可用退回手填）。改完对应通道的会话在下一条消息重新 `selectModel`。
 
 ## 一键装机器人环境
 
