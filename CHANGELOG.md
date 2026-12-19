@@ -13,6 +13,20 @@
 
 ---
 
+## [0.7.1] - 2026-12-19
+
+### 修复
+
+- **Windows venv 启动后立刻「停止」并刷屏 `[bot] already running as pid=xxxx; exiting`**：一键安装用 venv 的 `Scripts\python(w).exe` 是启动器存根，它会再起一个真正的解释器（两个 pid 不同）。supervisor 用 `subprocess.Popen([sys.executable, ...])` 拿到的是存根 pid，写进 `state/child.pid`；真正跑 `--run` 的 child 启动时读到存根还活着（且存的不是自己的 pid）→ 误判已有实例 → 退出。supervisor 见 code 0 每 2 秒重拉，循环往复，机器人从未真正运行。
+  - supervisor `spawn()` 新增 `_launcher_child_pid()`（仅 Windows 且 `pyvenv.cfg` 存在时探测）：经 `Win32_Process` 取存根唯一的子进程 pid 作为真实 child pid，写入 `child.pid`、`state["child_pid"]` 与状态输出；探不到时宁可不写存根 pid，由 child 通过端口互斥后自写。
+  - child 单实例闸门改为 `_is_foreign_instance()`：`child.pid` 指向自己或自己的父进程（存根）不算「已有实例」，不再早退；**别的活着的进程照旧挡住**，39063 端口互斥兜底不变。
+  - `kill_child()` 先杀真实解释器再兜底 `taskkill` Popen 存根；`status()` / 面板 `pid` 优先用 child 自报的真实 pid，不对外暴露存根 pid。
+
+### 测试
+
+- `bot/test_singleton.py` 增补：venv 存根识别（`pyvenv.cfg`）、真实建一个 `--without-pip` venv 验证 Popen pid≠解释器 pid、`_launcher_child_pid` 取到真正解释器 pid、child 视角 `child.pid=父存根` 不算实例；对照组：别的活进程仍被判为已有实例。
+- `bot/test_quote.py` 夹具补上 `_pending_questions`（此前缺字段导致整份测试在 `_handle_c2c` 处 AttributeError）。
+
 ## [0.7.0] - 2026-12-19
 
 ### 新增

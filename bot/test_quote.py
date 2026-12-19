@@ -87,6 +87,7 @@ def make_bot():
     bot.member_index = {}
     bot.pool_idx = {}
     bot._pending_quotes = {}
+    bot._pending_questions = {}
     bot._suppress_reply = set()
     bot._seen_ids = {}
     bot._streamed_turns = {}

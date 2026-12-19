@@ -29,6 +29,7 @@ QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，�
 ## 3. 关键机制（改之前必须知道）
 
 - **单实例**：插件靠 `<botDir>/state/{supervisor,child}.pid` 判定；windowless 启动只能用 `pythonw.exe`（`creationflags` 不是 Node spawn 选项，`detached:true` 会让 `CREATE_NO_WINDOW` 失效）。
+- **Windows venv 的 python(w).exe 是启动器存根**（`Scripts\python.exe` 再起基础解释器，两者 pid 不同）。supervisor 的 `spawn()` 必须把真正解释器的 pid 写进 `child.pid`（`main.py:_launcher_child_pid`，仅当 `pyvenv.cfg` 存在时探测），child 的单实例闸门 `_is_foreign_instance` 也不把自己/父存根算成「已有实例」；否则会无限 `[bot] already running as pid=<存根>; exiting` 循环（0.7.1 修）。
 - **配置来源**：面板写的是**机器人**配置（`bot/config.json` → `RuntimeConfig`）；插件自己的设置（接管审批/提问、超时、按通道模型路由 `modelGroup` / `modelC2c`）走 `plugin` 的 `POST /settings`，存在插件数据目录 `settings.json`。两者别混。
 - **模型路由**：每个 QQ 会话在 inbound 时按 `group:*` / `c2c:*` 取 `settings.json` 的 `modelGroup` / `modelC2c`，没指定就跟随 profile 的 `modelProvider/model/reasoningEffort`，都没配则不钉。插件记 `sessionId → 上次钉的签名`，设置变了该通道会话在下一条消息重新 `selectModel`。模型目录经 `ctx.inject(['modelController'])` 直调 `catalog()`，不要绕回环 HTTP。
 - **进程与代码版本**：`panel.py` 启动时冻结 `code_version` 并上报 `/health`；`ensureBot` 用它识破「进程活着但跑旧代码」，**仅对一键安装过的机器**（有 `install.json`）回收 supervisor。刷新代码后必须连 **supervisor** 一起重启，只重启 child 不加载新 `panel.py`。

@@ -4599,6 +4599,61 @@ def _alive(pid: int) -> bool:
         return False
 
 
+
+def _python_is_venv_stub(exe: str) -> bool:
+    """Windows venv 的 Scripts/python(w).exe 是启动器存根（还会再起一个真实解释器）。"""
+    if os.name != "nt":
+        return False
+    try:
+        root = Path(exe).resolve().parent.parent
+    except OSError:
+        return False
+    return (root / "pyvenv.cfg").exists()
+
+
+def _launcher_child_pid(launcher_pid: int, exe: Optional[str] = None, timeout_s: float = 3.0) -> int:
+    """Popen 返回的 pid 若是「启动器存根」，返回它拉起的那个真实子进程 pid。"""
+    # Windows 的 venv 把 Scripts/python(w).exe 做成一个启动器：它再起一个真正的
+    # 解释器（命令行相同，父进程是存根）。supervisor 用 sys.executable 启动 --run
+    # 时，Popen().pid 就是存根的 pid；如果把它写进 child.pid，真正的 child 启动时
+    # 读到「父存根还活着」→ 误判已有实例 → already running → exiting 循环。
+    # 实测（2026-12-19）在 venv 上每次都这样。这里取存根唯一的子进程作为真实 pid。
+    if os.name != "nt" or launcher_pid <= 0:
+        return 0
+    if not _python_is_venv_stub(exe or sys.executable):
+        return 0
+    deadline = time.time() + timeout_s
+    while True:
+        probe = 'Get-CimInstance Win32_Process -Filter "ParentProcessId=' + str(launcher_pid) + '" | ForEach-Object { $_.ProcessId }'
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", probe],
+                capture_output=True, text=True, creationflags=_NO_WINDOW, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return 0
+        children: List[int] = []
+        for line in (result.stdout or "").splitlines():
+            text = line.strip()
+            if text.isdigit():
+                children.append(int(text))
+        if len(children) == 1:
+            return children[0]
+        if len(children) > 1 or time.time() >= deadline:
+            return 0
+        time.sleep(0.2)
+
+
+def _is_foreign_instance(existing: Optional[int], self_pid: Optional[int] = None, parent_pid: Optional[int] = None) -> bool:
+    """child.pid 里的 pid 是不是「别的」还在跑的 bot（不是自己、也不是自己的父进程）。"""
+    # 启动器存根场景下 child.pid 可能正好是本进程的父进程（存根），那不是另一个实例。
+    me = os.getpid() if self_pid is None else self_pid
+    parent = os.getppid() if parent_pid is None else parent_pid
+    if not existing or existing == me or existing == parent:
+        return False
+    return _alive(existing)
+
+
 def _kill_tree(pid: int) -> bool:
     """Terminate one process and its children (Windows taskkill, else SIGKILL).
 
@@ -4835,7 +4890,7 @@ def run_bot() -> int:
     # 单实例：两个 bot 同时连同一个 AppID，QQ 的每条消息会被它们各自回一遍
     # （实测一条消息回 6 条就是这么来的）。pid 文件里那个还活着就直接退出。
     existing = _read_pid(CHILD_PID)
-    if existing and existing != os.getpid() and _alive(existing):
+    if _is_foreign_instance(existing):
         print(f"[bot] already running as pid={existing}; exiting", flush=True)
         return 0
     # pid 文件可能因为权限看不到孤儿进程：再用端口互斥兜一层
@@ -4940,7 +4995,7 @@ def supervise() -> int:
     STOP_FLAG.unlink(missing_ok=True)
     _write_pid(SUPERVISOR_PID, os.getpid())
 
-    state: Dict[str, Any] = {"child": None, "started_at": 0.0, "attempt": 0, "next_at": 0.0, "note": "starting", "log": []}
+    state: Dict[str, Any] = {"child": None, "child_pid": 0, "started_at": 0.0, "attempt": 0, "next_at": 0.0, "note": "starting", "log": []}
     lock = threading.Lock()
     log_path = STATE_DIR / "bot-output.log"
     no_window = _NO_WINDOW
@@ -5010,10 +5065,22 @@ def supervise() -> int:
             )
             state["child"] = process
             state["started_at"] = time.time()
-            state["note"] = f"bot pid={process.pid} up"
-            _write_pid(CHILD_PID, process.pid)
+            # venv 的 python(w).exe 是启动器存根：Popen 拿到的是存根的 pid，真正跑 --run 的
+            # 是它的子进程。child.pid 必须写真实那个 —— 否则 child 自己的单实例闸门
+            # 和孤儿 watchdog 都会把父存根当成“别人”。解析不出来时宁可不写（child 通过
+            # 端口互斥后会自己写真实 pid），绝不把存根 pid 记进去。
+            real_pid = _launcher_child_pid(process.pid)
+            if not real_pid and not _python_is_venv_stub(sys.executable):
+                real_pid = process.pid
+            state["child_pid"] = real_pid
+            if real_pid:
+                _write_pid(CHILD_PID, real_pid)
+                state["note"] = f"bot pid={real_pid} up"
+                print(f"[supervisor] bot pid={real_pid} up", flush=True)
+            else:
+                state["note"] = "bot starting (launcher stub)"
+                print("[supervisor] bot starting (launcher stub; pid from child)", flush=True)
             threading.Thread(target=pump, args=(process.stdout,), daemon=True).start()
-            print(f"[supervisor] bot pid={process.pid} up", flush=True)
 
     def kill_child() -> None:
         with lock:
@@ -5021,8 +5088,13 @@ def supervise() -> int:
             if child is None:
                 return
             if child.poll() is None:
+                # 先杀真实解释器（存根场景下 child.pid 是它），再兜底杀 Popen 本身
+                real_pid = int(state.get("child_pid") or 0)
+                if real_pid and real_pid != child.pid:
+                    _kill_tree(real_pid)
                 _kill_tree(child.pid)
             state["child"] = None
+            state["child_pid"] = 0
             CHILD_PID.unlink(missing_ok=True)
             print("[supervisor] bot stopped", flush=True)
 
@@ -5092,9 +5164,15 @@ def supervise() -> int:
         note = state.get("note", "")
         if runtime.get_bool("desired_running") is False:
             note = "已停止（不会自动拉起）"
+        # child 启动后会自己把真实 pid 写回 child.pid；优先用它，存根 pid 不作为对外状态。
+        recorded = _read_pid(CHILD_PID)
+        fallback_pid = int(state.get("child_pid") or 0)
+        if not fallback_pid and not _python_is_venv_stub(sys.executable):
+            fallback_pid = child.pid
+        shown_pid = recorded if running and recorded and _alive(recorded) else fallback_pid
         return {
             "running": running,
-            "pid": child.pid if running else 0,
+            "pid": shown_pid if running else 0,
             "online": running and online(),
             "desired": runtime.get_bool("desired_running"),
             "supervisor": os.getpid(),
@@ -5132,6 +5210,7 @@ def supervise() -> int:
                     code = child.returncode
                     print(f"[supervisor] bot exited code={code}", flush=True)
                     state["child"] = None
+                    state["child_pid"] = 0
                     CHILD_PID.unlink(missing_ok=True)
                     uptime = time.time() - state["started_at"]
                     state["attempt"] = 0 if uptime > 300 else state["attempt"] + 1
