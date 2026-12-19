@@ -304,6 +304,193 @@ def clean_content(content: Optional[str]) -> str:
     return " ".join(text.split()).strip()
 
 
+# Unnumbered image placeholders stored in history lines. They become [图片N]
+# (or [图片N（owner发）] for a foreign-owned quoted image) when a transcript is rendered.
+IMG_TOKEN = "\x1eIMG\x1e"
+IMG_TOKEN_RE = re.compile("\x1eIMG(?:\x1f([^\x1e\n]+))?\x1e")
+
+
+def _img_token(owner: str = "") -> str:
+    return f"\x1eIMG\x1f{owner}\x1e" if owner else IMG_TOKEN
+
+
+def _image_attachment_count(message: Any) -> int:
+    """How many image attachments one QQ message carries (same cap as the downloader)."""
+    attachments = getattr(message, "attachments", None)
+    if not isinstance(attachments, list):
+        return 0
+    count = 0
+    for attachment in attachments[:4]:
+        if not isinstance(attachment, dict):
+            continue
+        kind = str(attachment.get("content_type") or "")
+        if kind and not kind.lower().startswith("image/"):
+            continue
+        count += 1
+    return count
+
+
+def _image_owners(images: List[Dict[str, str]], sender_name: str) -> List[str]:
+    """Per-image owner tag; empty means 'sent by the line's sender'."""
+    owners: List[str] = []
+    for image in images:
+        owner = str(image.get("owner") or "").strip() if isinstance(image, dict) else ""
+        owners.append("" if owner in ("", sender_name) else owner)
+    return owners
+
+
+def _body_with_image_marks(text: str, owners: List[str]) -> str:
+    """Append one unnumbered placeholder per image, in delivery order."""
+    body = str(text or "").strip()
+    tokens = " ".join(_img_token(owner) for owner in owners)
+    if not tokens:
+        return body
+    return f"{body} {tokens}" if body else tokens
+
+
+def _speaker_row(sender: str, body: str) -> str:
+    """'sender: body' with the tight colon used for image-only multi-image rows."""
+    count = len(IMG_TOKEN_RE.findall(body))
+    only_images = count > 0 and IMG_TOKEN_RE.sub("", body).strip() == ""
+    if only_images and count > 1:
+        return f"{sender}:{body}"
+    if body:
+        return f"{sender}: {body}"
+    return f"{sender}:"
+
+
+def _history_row(ts: str, sender: str, body: str) -> str:
+    return f"[{ts}] {_speaker_row(sender, body)}"
+
+
+def _history_line(ts: str, sender: str, text: str, owners: Optional[List[str]] = None) -> str:
+    return _history_row(ts, sender, _body_with_image_marks(text, list(owners or [])))
+
+
+def _number_image_lines(lines: List[str], limit: Optional[int] = None) -> List[str]:
+    """Render [图片N] markers across a transcript in order of appearance.
+
+    When limit is given, only the first limit images get numbers (matching the
+    images actually attached to the model call); the rest stay plain [图片].
+    """
+    counter = [1]
+
+    def swap(hit: "re.Match[str]") -> str:
+        owner = (hit.group(1) or "").strip()
+        if limit is not None and counter[0] > limit:
+            return f"[图片（{owner}发）]" if owner else "[图片]"
+        index = counter[0]
+        counter[0] += 1
+        return f"[图片{index}（{owner}发）]" if owner else f"[图片{index}]"
+
+    return [IMG_TOKEN_RE.sub(swap, str(line)) for line in lines]
+
+
+def _strip_stamp(line: str) -> str:
+    """Drop a leading '[HH:MM] ' timestamp from a rendered transcript row."""
+    text = str(line)
+    if text.startswith("[") and "] " in text:
+        return text.split("] ", 1)[1].strip()
+    return text
+
+
+def _render_image_text(text: str) -> str:
+    return _number_image_lines([text])[0]
+
+
+def _plain_image_marks(text: str) -> str:
+    """Replace stored placeholders with plain [图片] for display text."""
+    return IMG_TOKEN_RE.sub("[图片]", str(text))
+
+
+def _split_history_line(line: str) -> Tuple[str, str]:
+    """'[HH:MM] 名字: 内容' -> (名字, 内容); supports the tight multi-image form."""
+    body = str(line)
+    if body.startswith("[") and "]" in body:
+        body = body.split("]", 1)[1].strip()
+    name, _, rest = body.partition(":")
+    return name.strip(), rest.strip()
+
+
+def _allocate_entries(items: List[Dict[str, Any]], available: int, max_images: int = 4) -> List[Dict[str, Any]]:
+    """Trim per-message image counts to the images actually delivered (order kept)."""
+    entries: List[Dict[str, Any]] = []
+    remaining = max(0, min(available, max_images))
+    for item in items:
+        text = str(item.get("text") or "")
+        sender = str(item.get("sender") or "群友")
+        want = max(0, int(item.get("count") or 0))
+        take = min(want, remaining)
+        owners = [str(owner or "") for owner in (item.get("owners") or [])]
+        owners = (owners + [""] * take)[:take]
+        if not text.strip() and take <= 0:
+            continue
+        entries.append({"sender": sender, "text": text, "images": take, "owners": owners})
+        remaining -= take
+    return entries
+
+
+def _entries_text(entries: List[Dict[str, Any]]) -> str:
+    """Render per-message entries with senders and numbered image markers."""
+    lines = [
+        _speaker_row(entry["sender"], _body_with_image_marks(entry["text"], list(entry.get("owners") or [])))
+        for entry in entries
+    ]
+    return chr(10).join(_number_image_lines(lines))
+
+
+def _merged_payload(
+    parts: List[str],
+    items: List[Dict[str, Any]],
+    images: List[Dict[str, str]],
+    sender_name: str,
+    max_images: int = 4,
+) -> Tuple[str, str, List[Dict[str, str]], List[Dict[str, Any]]]:
+    """Resolve debounced/queued messages into (text, sender, images, entries).
+
+    A single message keeps its raw text and lets the plugin label its images.
+    A merged batch carries per-message entries so every image keeps its sender.
+    """
+    if not items:
+        text = chr(10).join(part for part in parts if part.strip())
+        return text, sender_name, list(images or [])[:max_images], []
+    if len(items) == 1:
+        item = items[0]
+        return (
+            str(item.get("text") or ""),
+            str(item.get("sender") or sender_name),
+            list(images or [])[:max_images],
+            [],
+        )
+    expected = sum(max(0, int(item.get("count") or 0)) for item in items)
+    delivered = list(images or [])[: max(0, min(max_images, expected))]
+    entries = _allocate_entries(items, len(delivered), max_images)
+    return _entries_text(entries), sender_name, delivered, entries
+
+
+def _entry_item(text: str, sender: str, images: Optional[List[Dict[str, str]]]) -> Dict[str, Any]:
+    imgs = list(images or [])
+    return {
+        "sender": str(sender or "群友"),
+        "text": str(text or ""),
+        "count": len(imgs),
+        "owners": _image_owners(imgs, str(sender or "群友")),
+    }
+
+
+def _entries_from_history_lines(lines: List[str]) -> List[Dict[str, Any]]:
+    """Turn rendered chatter lines back into attributed bridge entries."""
+    entries: List[Dict[str, Any]] = []
+    for line in lines:
+        sender, body = _split_history_line(line)
+        owners = [group or "" for group in IMG_TOKEN_RE.findall(body)]
+        text = IMG_TOKEN_RE.sub("", body).strip()
+        if not text and not owners:
+            continue
+        entries.append({"sender": sender or "群友", "text": text, "images": len(owners), "owners": owners})
+    return entries
+
+
 def looks_like_openid(value: str) -> bool:
     """Guard against answering synthetic ids such as the CLI smoke tests."""
     return len(value) >= 16 and "-" not in value and value.isalnum()
@@ -709,6 +896,7 @@ class Chatter:
     """Chatter buffered between judgments for one group."""
 
     lines: List[str] = field(default_factory=list)
+    images: List[List[Dict[str, str]]] = field(default_factory=list)
     first_at: float = 0.0
     last_judge_at: float = 0.0
     timer: Optional[asyncio.Task] = None
@@ -719,6 +907,8 @@ class QueuedPrompt:
     """Messages that piled up while a turn was still running for this chat."""
 
     parts: List[str] = field(default_factory=list)
+    items: List[Dict[str, Any]] = field(default_factory=list)
+    history_lines: List[str] = field(default_factory=list)
     images: List[Dict[str, str]] = field(default_factory=list)
     sender_name: str = ""
     is_owner: bool = False
@@ -732,6 +922,8 @@ class Pending:
     """Messages being debounced into one prompt for a conversation."""
 
     parts: List[str] = field(default_factory=list)
+    items: List[Dict[str, Any]] = field(default_factory=list)
+    history_lines: List[str] = field(default_factory=list)
     images: List[Dict[str, str]] = field(default_factory=list)
     sender_name: str = ""
     is_owner: bool = False
@@ -1066,6 +1258,9 @@ class DSHBot(Client):
         if raw.lstrip().startswith(("【闲聊模式】", "【群聊插话判断】")):
             log.warning("dropped prompt-shaped text from the pool (%s)", kind)
             return
+        count = _image_attachment_count(message)
+        body = self._humanize_mentions(conv_key, clean_content(getattr(message, "content", "")))
+        owners = [""] * count
         self._pool_add(
             PooledMessage(
                 message_id=message_id,
@@ -1073,7 +1268,7 @@ class DSHBot(Client):
                 kind=kind,
                 openid=openid,
                 author=author or "群友",
-                text=self._humanize_mentions(conv_key, clean_content(getattr(message, "content", "")))[:60],
+                text=_body_with_image_marks(body[:60], owners),
                 outbound=False,
                 at=time.time(),
                 idx=self._message_idx(message),
@@ -2274,6 +2469,17 @@ class DSHBot(Client):
         scene = raw.get("message_scene") if isinstance(raw, dict) else None
         return _scene_ext(scene).get("msg_idx", "")
 
+    def _quote_owner_label(self, conv_key: str, quote: Dict[str, Any]) -> str:
+        """Readable display name for the quoted image's author."""
+        author = str(quote.get("author") or "").strip()
+        if not author:
+            return "引用"
+        tail = author.upper().replace("群友", "")
+        openid = self.member_index.get(conv_key, {}).get(tail, "")
+        if openid:
+            return self._display_name(conv_key, openid)
+        return author
+
     async def _quote_images(self, quote: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
         """Download the quoted image(s) so the model can actually see them."""
         if not quote or quote.get("kind") != "image":
@@ -2419,15 +2625,34 @@ class DSHBot(Client):
             "urls": list(quote_urls),
         }
 
-    def _merge_queued(self, conv_key: str, text: str, images: List[Dict[str, str]], sender_name: str, is_owner: bool, chime: bool, chat: bool = False) -> None:
+    def _merge_queued(
+        self,
+        conv_key: str,
+        text: str,
+        images: List[Dict[str, str]],
+        sender_name: str,
+        is_owner: bool,
+        chime: bool,
+        chat: bool = False,
+        *,
+        items: Optional[List[Dict[str, Any]]] = None,
+        history_lines: Optional[List[str]] = None,
+    ) -> None:
         """One conversation runs one turn at a time; later messages wait here."""
         entry = self.queued.get(conv_key)
         if entry is None:
             entry = QueuedPrompt()
             self.queued[conv_key] = entry
+        img_list = list(images or [])
+        if items:
+            entry.items.extend(items)
+        elif text.strip() or img_list:
+            entry.items.append(_entry_item(text, sender_name, img_list))
         if text.strip():
             entry.parts.append(text)
-        entry.images.extend(images)
+        entry.images.extend(img_list)
+        if history_lines:
+            entry.history_lines.extend(history_lines)
         entry.sender_name = sender_name
         entry.is_owner = is_owner or entry.is_owner
         entry.chime = entry.chime and chime
@@ -2444,7 +2669,20 @@ class DSHBot(Client):
             log.info("dropping %.0fs-old backlog in %s to avoid a stale answer", age, conv_key)
             return
         text = "\n".join(part for part in entry.parts if part.strip())
-        await self._submit(conv_key, text, entry.sender_name, entry.is_owner, entry.images, chime=entry.chime, chat=entry.chat)
+        items = list(getattr(entry, "items", None) or [])
+        hist = list(getattr(entry, "history_lines", None) or [])
+        images = list(entry.images or [])
+        if not text and not items and not images:
+            return
+        extra: Dict[str, Any] = {}
+        if items:
+            extra["items"] = items
+        if hist:
+            extra["history_lines"] = hist
+        await self._submit(
+            conv_key, text, entry.sender_name, entry.is_owner, images,
+            chime=entry.chime, chat=entry.chat, **extra,
+        )
 
     async def _submit(
         self,
@@ -2456,15 +2694,29 @@ class DSHBot(Client):
         *,
         chime: bool = False,
         chat: bool = False,
+        items: Optional[List[Dict[str, Any]]] = None,
+        history_lines: Optional[List[str]] = None,
     ) -> None:
         self._release_if_stuck(conv_key)
         if self._inflight.get(conv_key, 0) > 0 or conv_key in self.queued:
-            self._merge_queued(conv_key, text, images or [], sender_name, is_owner, chime, chat)
+            self._merge_queued(
+                conv_key, text, images or [], sender_name, is_owner, chime, chat,
+                items=items, history_lines=history_lines,
+            )
             return
         quote = self._pending_quotes.pop(conv_key, None)
-        recent = self.recent_images.pop(conv_key, None)
-        if recent is not None and time.time() - recent[1] < self.rt_float("image_cache_s", 120) and not images:
-            images = recent[0]
+        # Never reuse an earlier sender's images here: a later text message would
+        # otherwise be delivered with pictures attributed to the wrong person.
+        self.recent_images.pop(conv_key, None)
+        img_list = list(images or [])[:4]
+        rendered_history: Optional[List[str]] = list(history_lines or []) or None
+        if items:
+            text, sender_name, img_list, entries = _merged_payload(
+                [text], items, img_list, sender_name
+            )
+            if entries and not rendered_history:
+                rendered_history = _entries_text(entries).split(chr(10))
+        text = _render_image_text(text)
         # 表情由机器人按语义自动配（0.4.0 起），模型不用再记住几十个文件名；
         # 只想指定某一张时才写 [[sticker: 名字]]。
         stickers = self.sticker_names()
@@ -2482,6 +2734,9 @@ class DSHBot(Client):
         if not hasattr(self, "_user_texts"):
             self._user_texts = {}
         self._user_texts[conv_key] = text
+        extra: Dict[str, Any] = {}
+        if rendered_history:
+            extra["history_lines"] = rendered_history
         try:
             await self.bridge.inbound(
                 conv_key=conv_key,
@@ -2489,12 +2744,13 @@ class DSHBot(Client):
                 sender_name=sender_name,
                 is_owner=is_owner,
                 approval_target=self._owner_conv(),
-                images=images,
+                images=img_list,
                 chime=chime,
                 quote=quote,
                 auto_group=self.rt_bool("auto_group", True),
                 auto_group_root=self.rt_str("auto_group_root", ""),
                 persona=persona,
+                **extra,
             )
         except BridgeError as error:
             # 详细报错只进日志，给用户的是人设口吻的软提示，不暴露内部错误
@@ -2524,6 +2780,7 @@ class DSHBot(Client):
         *,
         chat: bool = False,
         quote: Optional[Dict[str, Any]] = None,
+        history_lines: Optional[List[str]] = None,
     ) -> None:
         if quote:
             self._pending_quotes[conv_key] = quote
@@ -2531,9 +2788,14 @@ class DSHBot(Client):
         if entry is None:
             entry = Pending()
             self.pending[conv_key] = entry
+        img_list = list(images or [])[:4]
+        if text.strip() or img_list:
+            entry.items.append(_entry_item(text, sender_name, img_list))
         if text.strip():
             entry.parts.append(text)
-        entry.images.extend(images)
+        entry.images.extend(img_list)
+        if history_lines:
+            entry.history_lines.extend(history_lines)
         entry.sender_name = sender_name
         entry.is_owner = is_owner
         entry.chat = entry.chat and chat if entry.parts[:-1] else chat
@@ -2556,9 +2818,17 @@ class DSHBot(Client):
         if entry is None:
             return
         text = "\n".join(part for part in entry.parts if part.strip())
-        if not text and not entry.images:
+        items = list(getattr(entry, "items", None) or [])
+        hist = list(getattr(entry, "history_lines", None) or [])
+        images = list(entry.images or [])
+        if not text and not items and not images:
             return
-        await self._submit(conv_key, text, entry.sender_name, entry.is_owner, entry.images, chat=entry.chat)
+        extra: Dict[str, Any] = {}
+        if items:
+            extra["items"] = items
+        if hist:
+            extra["history_lines"] = hist
+        await self._submit(conv_key, text, entry.sender_name, entry.is_owner, images, chat=entry.chat, **extra)
 
     # -- event feed --------------------------------------------------------- #
     def _load_cursor(self) -> Optional[int]:
@@ -3509,7 +3779,7 @@ class DSHBot(Client):
             )
         # 关闭时什么都不发：按钮已被 visited_label 就地重绘成「✓ 已允许 / ✓ 已拒绝」
 
-    async def _buffer_chatter(self, conv_key: str, sender: str, text: str) -> None:
+    async def _buffer_chatter(self, conv_key: str, sender: str, text: str, *, images: Optional[List[Dict[str, str]]] = None) -> None:
         """Collect group chatter; a judge run decides later whether to join in."""
         entry = self.chatter.get(conv_key)
         if entry is None:
@@ -3518,9 +3788,22 @@ class DSHBot(Client):
         if text.lstrip().startswith(("【闲聊模式】", "【群聊插话判断】")):
             log.warning("dropped prompt-shaped chatter line")
             return
-        entry.lines.append(f"[{time.strftime('%H:%M')}] {sender}: {self._humanize_mentions(conv_key, text)}")
+        img_list = list(images or [])
+        line = _history_line(
+            time.strftime('%H:%M'),
+            sender,
+            self._humanize_mentions(conv_key, text),
+            [""] * len(img_list),
+        )
+        if not isinstance(getattr(entry, "images", None), list):
+            entry.images = []
+        while len(entry.images) < len(entry.lines):
+            entry.images.append([])
+        entry.lines.append(line)
+        entry.images.append(img_list)
         if len(entry.lines) > 12:
             entry.lines = entry.lines[-12:]
+            entry.images = entry.images[-12:]
         if entry.first_at == 0.0:
             entry.first_at = time.time()
         if entry.timer is None or entry.timer.done():
@@ -3858,17 +4141,34 @@ class DSHBot(Client):
         if not force_timer and len(entry.lines) < self.rt_int("chatter_batch", self.config.chatter_batch):
             return
         lines = list(entry.lines)
+        image_batches = list(getattr(entry, "images", []) or [])
+        chatter_images: List[Dict[str, str]] = []
+        for batch in image_batches:
+            if isinstance(batch, list):
+                chatter_images.extend(batch)
+        chatter_images = chatter_images[:4]
+        rendered = _number_image_lines(lines, limit=len(chatter_images))
 
         # Someone naming the bot inside plain chatter must get a real answer:
         # the judge prompt offers [NO_REPLY], and a called bot must not take it.
-        if any(self.addresses_bot(line) for line in lines):
+        if any(self.addresses_bot(line) for line in rendered):
             self.chatter.pop(conv_key, None)
-            joined = chr(10).join(line.split(": ", 1)[-1] for line in lines)
+            history_lines = [_strip_stamp(line) for line in rendered]
+            joined = chr(10).join(history_lines)
             log.info("chatter named the bot; answering instead of judging (%d line(s))", len(lines))
-            await self._submit(conv_key, joined, self._last_speaker_name(conv_key, lines), False, None, chat=False)
+            await self._submit(
+                conv_key,
+                joined,
+                self._last_speaker_name(conv_key, lines),
+                False,
+                chatter_images or None,
+                chat=False,
+                history_lines=history_lines,
+            )
             return
 
         entry.lines.clear()
+        entry.images = []
         entry.first_at = 0.0
         entry.last_judge_at = now
         spoke_text, spoke_at = self._last_bot_say_of(conv_key)
@@ -3888,18 +4188,13 @@ class DSHBot(Client):
                 f"在最近 {int(self._pool_ttl() // 60)} 分钟 / 最近 {self._pool_limit()} 条消息的记录里，"
                 "没看到你在群里说过话（不代表你从没说过，只是这些记录里没有）。"
             )
-        speakers = [line.split(": ", 1)[0] for line in lines if ": " in line]
+        parsed = [_split_history_line(line) for line in rendered]
+        speakers = [name for name, _body in parsed if name]
         last_speaker = speakers[-1] if speakers else "群友"
-        prev_speaker = speakers[-2] if len(speakers) > 1 else ""
-        last_text = lines[-1].split(": ", 1)[-1] if lines else ""
+        last_text = parsed[-1][1] if parsed else ""
         called = self.addresses_bot(last_text)
         speakers = []
-        for item in lines:
-            # 行形如 "[14:11] 群友35DB11: 下午好啊"——先去时间戳，再取发言人
-            body = str(item)
-            if body.startswith("[") and "]" in body:
-                body = body.split("]", 1)[1].strip()
-            name = body.split(":", 1)[0].strip()
+        for name, _body in parsed:
             if name and name not in speakers:
                 speakers.append(name)
         recent = "、".join(speakers[:6]) or last_speaker
@@ -3930,7 +4225,7 @@ class DSHBot(Client):
                 *([roster] if roster else []),
                 "",
                 "这之后群里在聊：",
-                *lines,
+                *rendered,
                 "",
                 self._judge_stats_line(conv_key),
                 "",
@@ -3949,10 +4244,9 @@ class DSHBot(Client):
         self._bump_judge_daily(conv_key, "calls")
         self._timeline("judge", f"{len(lines)} 行")
         log.info("judging %d line(s) of chatter in %s", len(lines), conv_key)
-        await self._submit(conv_key, prompt, "群友", False, None, chat=True)
+        await self._submit(conv_key, prompt, "群友", False, chatter_images or None, chat=True)
 
-    def _pool_transcript(self, conv_key: str, limit: int = 12) -> str:
-        """Recent messages of this conversation, verbatim, oldest first."""
+    def _pool_rows(self, conv_key: str, limit: int = 12) -> List[Tuple[str, str, str]]:
         cutoff = time.time() - self._pool_ttl()
         items = [
             item
@@ -3960,7 +4254,7 @@ class DSHBot(Client):
             if item.conv_key == conv_key and item.at >= cutoff
         ]
         items.sort(key=lambda item: item.at)
-        lines = []
+        rows: List[Tuple[str, str, str]] = []
         for item in items[-limit:]:
             body = str(item.text)
             # 双保险：无论污染从哪条路径进来，提示词形状的文本都不许出现在聊天记录里
@@ -3973,8 +4267,18 @@ class DSHBot(Client):
                 tail = str(item.author or "").upper()
                 openid = self.member_index.get(conv_key, {}).get(tail, "")
                 who = self._display_name(conv_key, openid) if openid else item.author
-            lines.append(f"[{time.strftime('%H:%M', time.localtime(item.at))}] {who}: {body}")
-        return chr(10).join(lines)
+            rows.append((time.strftime('%H:%M', time.localtime(item.at)), str(who), body))
+        return rows
+
+    def _pool_transcript(self, conv_key: str, limit: int = 12) -> str:
+        """Recent messages of this conversation, verbatim, oldest first, images numbered."""
+        lines = [_history_row(ts, who, body) for ts, who, body in self._pool_rows(conv_key, limit)]
+        return chr(10).join(_number_image_lines(lines))
+
+    def _pool_history_lines(self, conv_key: str, limit: int = 12) -> List[str]:
+        """Pool transcript rows without timestamps, numbered, for plugin history."""
+        lines = [_history_row(ts, who, body) for ts, who, body in self._pool_rows(conv_key, limit)]
+        return [_strip_stamp(line) for line in _number_image_lines(lines)]
 
     async def _plan_b(self, conv_key: str, message: Any, member_openid: str) -> None:
         """Plan B: an independent judge decides, then the main model gets the verbatim pool."""
@@ -3985,7 +4289,13 @@ class DSHBot(Client):
             return
         transcript = self._pool_transcript(conv_key)
         if transcript.strip() == "":
-            transcript = f"{self._display_name(conv_key, member_openid)}: {clean_content(getattr(message, 'content', ''))}"
+            fallback_line = _history_line(
+                time.strftime('%H:%M'),
+                self._display_name(conv_key, member_openid),
+                clean_content(getattr(message, "content", "")),
+                [""] * _image_attachment_count(message),
+            )
+            transcript = chr(10).join(_number_image_lines([fallback_line]))
         try:
             verdict = await self.bridge.judge(
                 conv_key,
@@ -3995,7 +4305,15 @@ class DSHBot(Client):
             )
         except BridgeError as error:
             log.warning("plan B judge unavailable (%s); fallback to plain chatter", error)
-            await self._buffer_chatter(conv_key, self._display_name(conv_key, member_openid), clean_content(getattr(message, "content", "")))
+            fb_images: List[Dict[str, str]] = []
+            if getattr(message, "attachments", None):
+                fb_images, _ = await self._collect_images(message.attachments)
+            await self._buffer_chatter(
+                conv_key,
+                self._display_name(conv_key, member_openid),
+                clean_content(getattr(message, "content", "")),
+                images=fb_images,
+            )
             await self._maybe_judge(conv_key)
             return
         need_reply = bool(verdict.get("needReply"))
@@ -4011,8 +4329,10 @@ class DSHBot(Client):
         note = str(verdict.get("note") or "").strip()
         if not need_reply:
             log.info("plan B: judge stayed silent%s", f" ({note[:60]})" if note else "")
+            history_lines = self._pool_history_lines(conv_key)
+            extra = {"history_lines": history_lines} if history_lines else {}
             try:
-                await self.bridge.inbound(conv_key=conv_key, text=transcript, context_only=True)
+                await self.bridge.inbound(conv_key=conv_key, text=transcript, context_only=True, **extra)
             except BridgeError as error:
                 log.debug("plan B context push failed: %s", error)
             return
@@ -4020,6 +4340,13 @@ class DSHBot(Client):
         prompt = "【群里最近的原文】" + chr(10) + transcript
         if note:
             prompt += chr(10) + chr(10) + "【判断参考】" + note
+        current_line = _history_line(
+            time.strftime('%H:%M'),
+            self._display_name(conv_key, member_openid),
+            clean_content(getattr(message, "content", "")),
+            [""] * _image_attachment_count(message),
+        )
+        history_lines = [_strip_stamp(_number_image_lines([current_line])[0])]
         await self._queue_message(
             conv_key,
             prompt,
@@ -4027,6 +4354,7 @@ class DSHBot(Client):
             False,
             [],
             chat=False,
+            history_lines=history_lines,
         )
 
     def _warm_group_profile(self, group_openid: str) -> None:
@@ -4192,7 +4520,10 @@ class DSHBot(Client):
             self._bump("quotes")
             quoted_images = await self._quote_images(quote)
             if quoted_images:
-                images = list(images) + quoted_images
+                owner_label = self._quote_owner_label(conv_key, quote)
+                for quoted in quoted_images:
+                    quoted["owner"] = owner_label
+                images = (list(images) + quoted_images)[:4]
         await self._queue_message(
             conv_key,
             text,
@@ -4272,10 +4603,8 @@ class DSHBot(Client):
                 return
 
             images, _skipped = await self._collect_images(message.attachments) if message.attachments else ([], 0)
-            if images:
-                self.recent_images[conv_key] = (images[-2:], time.time())
-            if text:
-                await self._buffer_chatter(conv_key, self._display_name(conv_key, member_openid), text)
+            if text or images:
+                await self._buffer_chatter(conv_key, self._display_name(conv_key, member_openid), text, images=images)
                 await self._maybe_judge(conv_key)
         except Exception as error:  # noqa: BLE001
             self._bump("errors")
@@ -4437,7 +4766,10 @@ class DSHBot(Client):
             self._bump("quotes")
             quoted_images = await self._quote_images(quote)
             if quoted_images:
-                images = list(images) + quoted_images
+                owner_label = self._quote_owner_label(conv_key, quote)
+                for quoted in quoted_images:
+                    quoted["owner"] = owner_label
+                images = (list(images) + quoted_images)[:4]
         await self._queue_message(
             conv_key,
             text,
@@ -4942,6 +5274,20 @@ def run_bot() -> int:
     return 0
 
 
+def _shown_child_pid(
+    child: Any,
+    running: bool,
+    recorded: int,
+    fallback_pid: int,
+    python_is_stub: bool,
+) -> int:
+    """Resolve the bot pid shown to the panel; safe when no child is attached."""
+    if not fallback_pid and running and child is not None and not python_is_stub:
+        fallback_pid = int(getattr(child, "pid", 0) or 0)
+    shown_pid = recorded if running and recorded and _alive(recorded) else fallback_pid
+    return shown_pid if running else 0
+
+
 def supervise() -> int:
     """Own the bot process and the settings page (面板 + 日志 + 进程管理)."""
     from panel import start_panel
@@ -5167,12 +5513,16 @@ def supervise() -> int:
         # child 启动后会自己把真实 pid 写回 child.pid；优先用它，存根 pid 不作为对外状态。
         recorded = _read_pid(CHILD_PID)
         fallback_pid = int(state.get("child_pid") or 0)
-        if not fallback_pid and not _python_is_venv_stub(sys.executable):
-            fallback_pid = child.pid
-        shown_pid = recorded if running and recorded and _alive(recorded) else fallback_pid
+        shown_pid = _shown_child_pid(
+            child,
+            running,
+            recorded,
+            fallback_pid,
+            _python_is_venv_stub(sys.executable),
+        )
         return {
             "running": running,
-            "pid": shown_pid if running else 0,
+            "pid": shown_pid,
             "online": running and online(),
             "desired": runtime.get_bool("desired_running"),
             "supervisor": os.getpid(),
@@ -5199,6 +5549,10 @@ def supervise() -> int:
     print(f"[supervisor] pid={os.getpid()} supervising (panel http://{host}:{port}/)", flush=True)
     try:
         while True:
+            if STOP_FLAG.exists():
+                print("[supervisor] stop flag seen; shutting down", flush=True)
+                kill_child()
+                return 0
             desired = runtime.get_bool("desired_running")
             child = state["child"]
             running = child is not None and child.poll() is None
@@ -5232,6 +5586,16 @@ def supervise() -> int:
             path.unlink(missing_ok=True)
 
 
+def request_start() -> int:
+    """DSH startup hook: force desired_running on, then own the supervisor."""
+    from runtime_config import RuntimeConfig
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    RuntimeConfig().update({"desired_running": True})
+    STOP_FLAG.unlink(missing_ok=True)
+    return supervise()
+
+
 def request_stop() -> int:
     """Stop everything: park the bot and end the supervisor process."""
     from runtime_config import RuntimeConfig
@@ -5262,10 +5626,13 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--run", action="store_true", help="run the bot only (used by --supervise)")
     group.add_argument("--supervise", action="store_true", help="run with auto-restart and the settings panel")
+    group.add_argument("--start", action="store_true", help="start the supervisor and force desired_running on")
     group.add_argument("--stop", action="store_true", help="stop a supervised bot and keep it stopped")
     args = parser.parse_args()
     if args.stop:
         return request_stop()
+    if args.start:
+        return request_start()
     if args.supervise:
         return supervise()
     return run_bot()

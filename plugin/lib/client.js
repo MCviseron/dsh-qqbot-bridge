@@ -195,7 +195,7 @@ window.__ModuleLoader__.load({
       ["judge_target_ratio","闲聊目标开口占比（0~1）",0,1,0.05],
       ["admin_owner_window_s","管理指令主人免确认窗口（秒）",0,3600],
       ["debounce_max_ms","连发合并上限（毫秒）",0,20000],
-      ["image_cache_s","图片缓存（秒）",10,1800],
+      ["image_cache_s","图片缓存（秒，已停用）",10,1800],
       ["stream_min_chars","流式最少字数",5,200],
       ["stream_max_chunks","流式最多帧数",1,50],
     ]

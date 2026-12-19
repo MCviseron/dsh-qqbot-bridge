@@ -25,7 +25,8 @@ DSH `desktop` profile（`C:\Users\25639\.dsh\profiles\desktop`）：
    （手工 junction：PATH 里的 pnpm 10.6.3 会把 `link:D:/...` 解析成 profile 内相对路径，
    而该 profile 是 pnpm 11.28.5 装的，不要用旧 pnpm 动它）
 2. `package.json`：`dependencies` + `dsh.profile.bundles` 各加一项
-3. `cordis.patch.yml`：末尾 `qq-bridge` 条目（port / token / cwd / statePath / 审批超时 / contextLines）
+3. `cordis.patch.yml`：末尾 `qq-bridge` 条目（port / token / cwd / statePath / 审批超时 / contextLines）；**不再写 `botDir/pythonPath`**
+4. 标准一键安装副本：`~/.dsh/profiles/desktop/.dsh/qq-bridge`（`install.json` + `bot` + `venv`），由 DSH 生命周期管理启停
 
 备份：`*.bak-20260213-qqbridge`。**改配置即时热加载**，不需要重启 DSH（实测）。
 

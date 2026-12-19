@@ -48,6 +48,8 @@ DeepSeek Harness Host 插件：把 QQ 会话映射成 DSH Session。
 | `approvalTimeoutMs` | 180000 | 审批等待上限，超时按 `approvalDefault` |
 | `approvalDefault` | reject | 超时结果 |
 | `modelProvider` / `model` / `reasoningEffort` | 空 | 未在设置页给某通道指定模型时的兜底（三项都空 = 不钉模型） |
+| `autoStartBot` | true | DSH 生命周期：启动接管 bot，关闭时连带停 supervisor/child |
+| `botDir` / `pythonPath` | 空 | 一键安装后由 `install.json` 提供；一般不要在 profile 里硬编码 |
 
 设置页「模型路由」可按群聊 / 私聊分别指定模型（`settings.json` 的 `modelGroup` / `modelC2c`，下拉来自宿主 `modelController.catalog()`，目录不可用退回手填）。改完对应通道的会话在下一条消息重新 `selectModel`。
 
@@ -56,8 +58,10 @@ DeepSeek Harness Host 插件：把 QQ 会话映射成 DSH Session。
 设置页「机器人环境」里的 **下载 / 配置机器人** 会在 `<DSH_HOME>/qq-bridge/` 下把机器人装好：
 找系统 Python（3.10+）→ 建 `venv` → pip 装 aiohttp / Pillow / viseron-qqbotpy（直连失败自动换清华镜像）
 → 复制随包的 `bot/` 源码（跳过 state/logs/`.env`/config.json）→ 写 `bot/config.json` 的
-AppID / AppSecret / 分组根目录 → 拉起 `main.py --supervise`。
+AppID / AppSecret / 分组根目录 → 用 venv 解释器拉起 `main.py --start`（强制 `desired_running=true`）。
 装完落 `install.json`，之后自动启动优先用里面的 venv 解释器；重复点会复用已有 venv。
+
+DSH 生命周期由插件接管：DSH 启动时自动拉起 supervisor，DSH 关闭/卸载插件时写 `state/stop.flag` 并结束 supervisor 与 child。
 
 ## HTTP 路由（全部要求 `x-bridge-token`，且只接受回环来源）
 

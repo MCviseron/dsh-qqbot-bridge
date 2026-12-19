@@ -212,7 +212,9 @@ DSH 多模态输入。验证方式：发一张 64×64 纯红 PNG 问「什么颜
 
     DSH 左侧导航栏 →「QQ 机器人」
 
-设置页已经并入 DSH 左侧导航栏；机器人没启动时那里会提示“设置服务没有运行”。
+设置页已经并入 DSH 左侧导航栏；机器人没启动时那里会提示“设置服务没有运行”。首次使用直接在「机器人环境」点一次「一键配置」，会建 venv、装依赖并拉起 bot，不用手工准备 Python。
+
+DSH 生命周期绑定：插件加载后约 1.5s 接管 bot 进程——DSH 启动会用 `--start` 拉起 supervisor（强制 `desired_running=true`），DSH 关闭/卸载插件时写 `state/stop.flag` 并结束 supervisor 与 child。因此正常关闭 DSH 不会再留下一个跑着或停着的孤儿 supervisor。
 
 设置存在 `bot/config.json`，**改完立即生效**（机器人每 2 秒内重读，无需重启）；凭据除外，改完按「重启机器人」。改了 `runtime_config.py` 的默认值 / 换了 `panel.py`，要按「重启守护进程」（面板和 `code_version` 才会换新的）。
 
@@ -222,7 +224,7 @@ DSH 多模态输入。验证方式：发一张 64×64 纯红 PNG 问「什么颜
 | 群聊节奏 | `chatter_batch` / `chatter_max_s` / `chatter_cooldown_s` / `bot_say_memory_s` / `stuck_turn_s` |
 | 发送 | `md_auto` / `ack_delay_s` / `debounce_ms` / `debounce_max_ms` / `max_chars` |
 | 过滤与边界 | `group_allowlist` / `c2c_allowlist`（逗号分隔 openid，空=全部）、`bot_aliases`、`quiet_hours`（如 `23:30-07:00`，该时段不主动插话，@ 照回）、`rate_limit_per_hour`（每会话每小时上限，0=不限） |
-| 图片/文件 | `image_max_mb` / `image_cache_s` / `capture_enabled`（`/截图`、`/窗口` 是否可用） |
+| 图片/文件 | `image_max_mb` / `image_cache_s`（已停用，保留兼容） / `capture_enabled`（`/截图`、`/窗口` 是否可用） |
 | 凭据 | `appid` / `appsecret` / `bridge_url` / `bridge_token`（覆盖 .env，需重启） |
 | 进程 | 启动 / 重启机器人（只换 child）/ 重启守护进程（连 panel 一起换）/ 关闭（不拉起） |
 | 面板 | `panel_host` / `panel_port` |

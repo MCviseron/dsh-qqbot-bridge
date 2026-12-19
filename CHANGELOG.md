@@ -13,6 +13,47 @@
 
 ---
 
+## [0.7.2] - 2026-12-20
+
+### 修复
+
+- **面板「关闭（不拉起）」后 `/api/state`、`/health` 一起 500**：根因是 `supervise()` 的 `status()` 在 `kill_child()` 把 `state["child"]` 置为 `None` 后仍访问 `child.pid`（`AttributeError: 'NoneType' object has no attribute 'pid'`），面板的停止动作和 8 秒状态轮询都走这条路径。现在把 pid 解析抽成 `_shown_child_pid()`：`child is None` / 未运行时直接返回 0，不再解引用；bot 停止后不会被重新拉起，面板保持存活。
+
+### 新增
+
+- **聊天历史图片发送者归属与按出现顺序编号**：所有拼装聊天历史/消息文本的位置统一为 `[HH:MM] 发送者: [图片1]`、`[图片2]` 的格式。
+  - 同一条消息内多张图片：`[HH:MM] 发送者:[图片1] [图片2]`（图片-only 多图使用紧贴冒号，单图仍用 `: [图片1]`）。
+  - 编号严格按图片实际出现/送达顺序，跨行连续；多发送者防抖/排队合并时逐条保留发送者，不再把整批图片算到最后一个人名下。
+  - 引用别人的图片（或跨作者图片）保留真实归属：`[图片2（主人发）]`，不会算成当前发送者。
+  - 图片发送失败、类型不支持、被 4 张上限截断时不占编号；编号与模型真正收到的 image parts 一一对应。
+  - 插件历史/`qq_history` 在写入时存无编号占位，渲染时按出现顺序连续编号；长文本 200 字预览截断也不会切掉尾部图片编号。
+  - bot 新增 `historyLines` 协议字段，把合并消息/群聊转录的逐行归属交给插件逐行记账；Plan B 提示词本体不再污染历史。
+
+### 改进
+
+- **移除跨消息图片缓存复用**：`recent_images` 不再把上一条消息的图片塞给下一条消息（那会把前一位发送者的图算到后一位名下）。`image_cache_s` 配置键保留兼容，但当前不再生效；配置页标注「已停用」。
+
+- **DSH 生命周期绑定**：插件加载后约 1.5s 接管 bot 进程。
+  - DSH 启动：每个 DSH 会话首次接管时用 `--start` 重拉 supervisor（强制 `desired_running=true` 并清掉 `stop.flag`）；之后只按面板运行/停止状态管理，面板不可达或 supervisor 残留时先回收再 `--start`。这样 DSH 启动一定会把 supervisor 和 bot 拉起来，不再受上一次「关闭（不拉起）」或旧面板 500 的影响。
+  - DSH 关闭/插件卸载：先写 `bot/config.json` 的 `desired_running=false` 与 `state/stop.flag`；supervisor 主循环检测到 `stop.flag` 会自己 kill child 并退出（即使 DSH 进程权限不足以直接 kill supervisor 也能停干净），同时尽最大努力结束本插件启动或接管的 pid。只清理自己接管过的进程，不碰未接管的 pid（测试里配置的假 pid 不会被误杀）。
+  - 修正 `bot/.bridge-version` 仍为 0.7.0 导致的版本误判，避免按版本号每分钟循环重启。
+
+### 测试
+
+- 新增 `bot/test_supervisor_stop.py`：覆盖 stop 后 `child=None`、未运行、venv 存根、运行中真实 child 的 pid 解析。
+- 新增 `bot/test_image_history.py`：跨行 1/2 编号、同条多图紧贴冒号、文字+图、限 4、pool transcript、chatter 纯图片、judge 提示词、chatter 被点名、防抖/排队合并逐条归属、单条透传。
+- 新增 `plugin/test/image-history.test.mjs`：单条图片与 image parts 一一对应、历史跨消息连续编号、非法图不占号、引用图 owner、合并 historyLines、contextOnly、长文本尾部编号、Plan B 提示词不入历史。
+- 新增 `bot/test_lifecycle.py` / `plugin/test/lifecycle.test.mjs`：`--start` 强制 desired_running、清 stop.flag，`stop.flag` 停机标记写入，生命周期接管判定。
+
+### 文档
+
+- `docs/CONFIG.md` / `README.md` / `bot/runtime_config.py` / `plugin/lib/client.js`：说明 `image_cache_s` 已停用、仅保留兼容。
+- `AGENT.md` / `docs/WORKFLOW.md` / `docs/DESIGN.md` / `plugin/README.md`：更新为本机标准一键安装 + DSH 生命周期绑定，移除“独立构建不自动同步”等过期说明。
+
+### 发布
+
+- 0.7.2 为按用户明确指示发布的补丁版本，包含面板 stop 崩溃修复、聊天历史图片归属/编号、DSH 生命周期绑定与文档同步。
+
 ## [0.7.1] - 2026-12-19
 
 ### 修复

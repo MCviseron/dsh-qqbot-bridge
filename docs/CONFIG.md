@@ -80,7 +80,7 @@
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `max_chars` | `1600` | 单条最大字数 |
-| `image_max_mb` / `image_cache_s` | `10` / `120` | 图片大小上限 / 复用窗口 |
+| `image_max_mb` / `image_cache_s` | `10` / `120` | 图片大小上限 / 兼容保留（`image_cache_s` 已停用：不再把上一条消息的图片复用给下一条，避免发送者归属错乱） |
 | `rate_limit_per_hour` | `0` | 每会话每小时消息上限（0=不限） |
 | `group_allowlist` / `c2c_allowlist` | 空 | 白名单 openid，逗号分隔，空=全部 |
 | `bot_aliases` | `蓝色大肥鱼,大肥鱼,机器人,DSH,dsh` | 群里被叫到的别名 |
@@ -105,7 +105,7 @@
 | `approvalTimeoutMs` | `150000` | 审批超时；超时动作由 `approvalDefault`（默认 `reject`）决定 |
 | `contextLines` | `12` | 群聊滚动上下文行数 |
 | `modelProvider` / `model` / `reasoningEffort` | 空 | 桥接会话的兜底模型。设置页「模型路由」里没给某通道指定模型时用它；三项都留空则不钉模型，沿用 DSH 会话默认 |
-| `autoStartBot` | `true` | 插件启动时顺带拉起 `bot/main.py --supervise` |
+| `autoStartBot` | `true` | DSH 生命周期：插件启动时用 `bot/main.py --start` 接管并拉起 supervisor；DSH 关闭时写 `stop.flag` 停掉 supervisor+child |
 | `streamEnabled` / `streamIntervalMs` | `true` / `250` | 插件侧把 token 增量推给机器人 |
 | `quoteContextChars` | `300` | 提示词里被引用原文的长度上限 |
 

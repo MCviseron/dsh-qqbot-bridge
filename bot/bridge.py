@@ -89,6 +89,7 @@ class BridgeClient:
         auto_group: Optional[bool] = None,
         auto_group_root: Optional[str] = None,
         persona: str = "",
+        history_lines: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Hand one QQ message to DSH; the answer arrives through :meth:`pull`.
 
@@ -111,6 +112,7 @@ class BridgeClient:
                 "autoGroup": auto_group,
                 "autoGroupRoot": auto_group_root,
                 "persona": persona,
+                **({"historyLines": history_lines} if history_lines else {}),
             },
         )
 

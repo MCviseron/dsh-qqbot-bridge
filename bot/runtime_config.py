@@ -91,6 +91,7 @@ DEFAULTS: Dict[str, Any] = {
     "stream_max_chunks": 6,
     # 图片与文件
     "image_max_mb": 8,
+    # 兼容保留：图片不再跨消息复用（避免把上一位发送者的图算到下一条消息上）
     "image_cache_s": 120,
     "capture_enabled": True,
     # 频率限制：每个会话每小时最多回多少条，0=不限

@@ -8,7 +8,7 @@
  * approval.
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -51,6 +51,34 @@ export const DEFAULT_CONFIG = {
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
+/** Supervisor argv for a DSH-owned start (force desired_running on) or a manual restart. */
+export function supervisorArgs(forceStart = false) {
+  return ['-u', 'main.py', forceStart ? '--start' : '--supervise']
+}
+
+/** The panel says the bot is parked or missing: DSH startup must bring it up. */
+export function botNeedsStart(statusDoc) {
+  const bot = statusDoc?.bot ?? statusDoc
+  return bot?.running !== true || bot?.desired === false
+}
+
+/** Park the bot and leave a stop flag; the supervisor exits by itself on its next tick. */
+export function writeStopMarker(botDir) {
+  try {
+    const configPath = join(botDir, 'config.json')
+    const doc = JSON.parse(readFileSync(configPath, 'utf8'))
+    doc.desired_running = false
+    writeFileSync(configPath, JSON.stringify(doc, null, 2) + '\n', 'utf8')
+  } catch (error) { /* config missing */ }
+  try {
+    mkdirSync(join(botDir, 'state'), { recursive: true })
+    writeFileSync(join(botDir, 'state', 'stop.flag'), 'stop', 'utf8')
+    return true
+  } catch (error) {
+    return false
+  }
+}
+
 /** Profile config → absolute, defaulted runtime configuration. */
 function resolveConfig(raw) {
   const config = { ...DEFAULT_CONFIG, ...(raw ?? {}) }
@@ -87,6 +115,60 @@ function preview(value, limit) {
   const text = typeof value === 'string' ? value : JSON.stringify(value ?? '')
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > limit ? `${flat.slice(0, limit)}…` : flat
+}
+
+const IMG_MARK_RE = /\[图片(?:\d+)?(?:（([^）]*)发）)?\]/g
+const IMG_MARK_TEST = /\[图片(?:\d+)?(?:（[^）]*发）)?\]/
+
+/** Numbered markers for the images actually delivered with this model call. */
+function imageMarksFor(delivered, senderName) {
+  return delivered.map((image, index) => {
+    const owner = typeof image?.owner === 'string' ? image.owner.trim() : ''
+    return owner !== '' && owner !== senderName
+      ? `[图片${index + 1}（${owner}发）]`
+      : `[图片${index + 1}]`
+  }).join(' ')
+}
+
+/** 'sender: body', with a tight colon for an image-only multi-image row. */
+function formatSpeakerLine(sender, body) {
+  const who = sender || '群友'
+  const text = String(body ?? '').trim()
+  const marks = text.match(IMG_MARK_RE) ?? []
+  const onlyMarks = marks.length > 0 && text.replace(IMG_MARK_RE, '').trim() === ''
+  if (onlyMarks && marks.length > 1) return `${who}:${text}`
+  return text === '' ? `${who}:` : `${who}: ${text}`
+}
+
+/** Keep image markers ahead of the bot's sticker hint. */
+function placeImageMarks(text, marks) {
+  if (marks === '') return text
+  const hints = ['（想发个表情包时', '（表情会由机器人按语境自己补一张']
+    .map(hint => text.indexOf(hint))
+    .filter(pos => pos >= 0)
+  if (hints.length === 0) return text.trim() === '' ? marks : `${text} ${marks}`
+  const at = Math.min(...hints)
+  const head = text.slice(0, at).trimEnd()
+  const tail = text.slice(at)
+  return head === '' ? `${marks}\n${tail}` : `${head} ${marks}\n${tail}`
+}
+
+/** History stores image presence without an index; the transcript numbers it later. */
+function unnumberImageMarks(text) {
+  return String(text ?? '').replace(IMG_MARK_RE, (_hit, owner) => {
+    const who = typeof owner === 'string' ? owner.trim() : ''
+    return who === '' ? '[图片]' : `[图片（${who}发）]`
+  })
+}
+
+/** Number markers across a rendered transcript, continuing across lines. */
+function numberImageLines(lines) {
+  let index = 0
+  return (lines ?? []).map(line => String(line ?? '').replace(/\[图片(?:（([^）]*)发）)?\]/g, (_hit, owner) => {
+    index += 1
+    const who = typeof owner === 'string' ? owner.trim() : ''
+    return who === '' ? `[图片${index}]` : `[图片${index}（${who}发）]`
+  }))
 }
 
 export function apply(ctx, rawConfig) {
@@ -139,6 +221,57 @@ export function apply(ctx, rawConfig) {
     return join(config.dataDir, 'bot')
   }
 
+  // Only processes this plugin instance started or adopted are killed on DSH dispose.
+  const managedPids = new Set()
+
+  const resolveBotDirSync = () => {
+    const fsSync = requireFsSync()
+    try {
+      const installed = JSON.parse(fsSync.readFileSync(join(config.dataDir, 'install.json'), 'utf8'))
+      if (typeof installed?.botDir === 'string' && installed.botDir !== '') return installed.botDir
+    } catch (error) { /* no install.json */ }
+    return typeof config.botDir === 'string' && config.botDir !== '' ? config.botDir : join(config.dataDir, 'bot')
+  }
+
+  const requireFsSync = () => {
+    // node:fs named exports are static; this indirection keeps the old call sites tidy.
+    return { readFileSync }
+  }
+
+  const stopFlagSync = () => {
+    if (managedPids.size === 0) return
+    writeStopMarker(resolveBotDirSync())
+  }
+
+  const killBotPidsSync = () => {
+    if (managedPids.size === 0) return
+    const fsSync = requireFsSync()
+    const botDir = resolveBotDirSync()
+    const pids = new Set(managedPids)
+    try {
+      const pid = Number.parseInt(fsSync.readFileSync(join(botDir, 'state', 'child.pid'), 'utf8').trim(), 10)
+      if (Number.isInteger(pid) && pid > 0) pids.add(pid)
+    } catch (error) { /* absent */ }
+    for (const pid of pids) {
+      try {
+        process.kill(pid)
+        log(`DSH disposed: stopped bot pid ${pid}`)
+      } catch (error) {
+        if (error !== null && typeof error === 'object' && error.code !== 'EPERM') continue
+        log(`DSH disposed: bot pid ${pid} could not be signalled (${error && error.code})`)
+      }
+    }
+  }
+
+  const waitForExit = async (pid, timeoutMs = 8000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (!isProcessAlive(pid)) return true
+      await new Promise(resolve => setTimeout(resolve, 150))
+    }
+    return !isProcessAlive(pid)
+  }
+
   const restartBot = async () => {
     // 必须连 supervisor 一起结束：panel.py 跑在 supervisor 里，/api/manage restart
     // 只重启 child，supervisor 不重启就永远加载旧 panel（表现为只有 today/7d 有数据）。
@@ -174,6 +307,7 @@ export function apply(ctx, rawConfig) {
         // 其它情况：已经退出
       }
     }
+    for (const pid of pids) await waitForExit(pid)
     return false
   }
 
@@ -206,12 +340,13 @@ export function apply(ctx, rawConfig) {
     return 0
   }
 
-  const spawnSupervisor = async (pythonPath, botDir) => {
+  const spawnSupervisor = async (pythonPath, botDir, forceStart = false) => {
     const { spawn } = await import('node:child_process')
     const fs = await import('node:fs')
     const { join } = await import('node:path')
     const running = await botAlreadyRunning(botDir)
     if (running !== 0) {
+      managedPids.add(running)
       log(`bot already running (pid ${running}); skip spawn`)
       return { pid: running, reused: true }
     }
@@ -229,7 +364,7 @@ export function apply(ctx, rawConfig) {
     } catch (error) {
       fd = -1
     }
-    const child = spawn(exe, ['-u', 'main.py', '--supervise'], {
+    const child = spawn(exe, supervisorArgs(forceStart), {
       cwd: botDir,
       detached: true,
       windowsHide: true,
@@ -239,6 +374,7 @@ export function apply(ctx, rawConfig) {
       try { fs.closeSync(fd) } catch (error) { /* child 已继承句柄 */ }
     }
     child.on('error', (error) => log(`bot supervisor spawn failed: ${error.message}`))
+    if (Number.isInteger(child.pid) && child.pid > 0) managedPids.add(child.pid)
     child.unref()
     return child
   }
@@ -261,7 +397,7 @@ export function apply(ctx, rawConfig) {
     sourceDir: join(pluginRoot, 'bot'),
     log,
     launch: async (pythonPath, botDir) => {
-      const child = await spawnSupervisor(pythonPath, botDir)
+      const child = await spawnSupervisor(pythonPath, botDir, true)
       log(`bot supervisor spawned after install (pid ${child.pid})`)
       return child.pid
     },
@@ -270,8 +406,11 @@ export function apply(ctx, rawConfig) {
 
   const stripHints = (line) => {
     // the bot appends a sticker hint to the prompt; keep it out of the transcript
-    const at = line.indexOf('（想发个表情包时')
-    return at === -1 ? line : line.slice(0, at).trimEnd()
+    const hints = ['（想发个表情包时', '（表情会由机器人按语境自己补一张']
+      .map(hint => line.indexOf(hint))
+      .filter(pos => pos >= 0)
+    if (hints.length === 0) return line
+    return line.slice(0, Math.min(...hints)).trimEnd()
   }
 
   // Longer per-conversation history (with timestamps) the model can search.
@@ -523,7 +662,7 @@ export function apply(ctx, rawConfig) {
   // 提示词形状的文本（机器人自己拼的判断/闲聊提示）不许进历史，否则会被当成群友发言回灌给模型
   const looksLikePrompt = (value) => {
     const text = String(value ?? '')
-    return text.includes('【闲聊模式】') || text.includes('【群聊插话判断】')
+    return text.includes('【闲聊模式】') || text.includes('【群聊插话判断】') || text.includes('【群里最近的原文】')
   }
 
   const remember = (convKey, line) => {
@@ -543,7 +682,7 @@ export function apply(ctx, rawConfig) {
     const who = isOwner
       ? `${senderName || '主人'}（机器人主人本人：可以远程办公，直接读写工作目录、执行命令、查资料，做完再回答）`
       : `${senderName || '群友'}（普通群友：自然聊天为主；要改文件或跑命令时先说明理由，主人批准后才继续）`
-    const recent = contexts.get(convKey) ?? []
+    const recent = numberImageLines(contexts.get(convKey) ?? [])
     const parts = [`[${header}] ${who}：`]
     if (quote !== undefined) {
       // Structured by the bot: text / image / file / other, plus the author when known.
@@ -863,8 +1002,11 @@ export function apply(ctx, rawConfig) {
       const convKey = typeof body?.convKey === 'string' ? body.convKey.trim() : ''
       const text = typeof body?.text === 'string' ? body.text : ''
       const images = Array.isArray(body?.images) ? body.images : []
+      const historyLines = Array.isArray(body?.historyLines)
+        ? body.historyLines.map(line => (typeof line === 'string' ? line.trim() : '')).filter(line => line !== '')
+        : []
       if (convKey === '') return { ok: false, error: 'convKey required' }
-      if (text.trim() === '' && images.length === 0) return { ok: false, error: 'text or images required' }
+      if (text.trim() === '' && images.length === 0 && historyLines.length === 0) return { ok: false, error: 'text or images required' }
 
       const senderName = typeof body?.senderName === 'string' ? body.senderName : ''
       // quoted message resolved by the bot (see bot/main.py _resolve_quote)
@@ -872,11 +1014,38 @@ export function apply(ctx, rawConfig) {
       const quoteMark = quote !== undefined && quote.resolved === true
         ? ` ↩[${quote.author || '引用'}]`
         : ''
-      const label = (text.trim() === '' ? '[图片]' : preview(text, 200)) + quoteMark
+      const deliveredImages = []
+      for (const image of images.slice(0, 4)) {
+        const mediaType = typeof image?.mediaType === 'string' ? image.mediaType : ''
+        const data = typeof image?.data === 'string' ? image.data : ''
+        if (!IMAGE_TYPES.has(mediaType) || data === '') continue
+        deliveredImages.push({ mediaType, data, owner: typeof image?.owner === 'string' ? image.owner : '' })
+      }
+      const hasMarks = IMG_MARK_TEST.test(text)
+      const imageMarks = hasMarks ? '' : imageMarksFor(deliveredImages, senderName)
+      const rememberMarks = hasMarks
+        ? ''
+        : deliveredImages.map(image => {
+          const owner = typeof image.owner === 'string' ? image.owner.trim() : ''
+          return owner !== '' && owner !== senderName ? `[图片（${owner}发）]` : '[图片]'
+        }).join(' ')
+      const labelBody = [preview(stripHints(text), 200), rememberMarks].filter(part => part !== '').join(' ')
+      const singleLine = formatSpeakerLine(senderName || '群友', (labelBody || '[图片]') + quoteMark)
+      const promptText = hasMarks ? text : placeImageMarks(text, imageMarks)
+      const rememberInbound = () => {
+        if (historyLines.length > 0) {
+          historyLines.forEach((line, index) => {
+            const marked = index === historyLines.length - 1 ? `${line}${quoteMark}` : line
+            if (!looksLikePrompt(marked)) remember(convKey, unnumberImageMarks(marked))
+          })
+          return
+        }
+        if (!looksLikePrompt(text) && !looksLikePrompt(singleLine)) remember(convKey, unnumberImageMarks(singleLine))
+      }
 
       // Background group chatter: keep it as context, never start a turn for it.
       if (body?.contextOnly === true) {
-        if (!looksLikePrompt(text)) remember(convKey, `${senderName || '群友'}: ${label}`)
+        rememberInbound()
         return { ok: true, buffered: true }
       }
 
@@ -959,12 +1128,9 @@ export function apply(ctx, rawConfig) {
       // 人设随请求带过来；这个 Session 还没收到过就塞进提示词，之后不再重复
       const wantsPersona = typeof body?.persona === 'string' && body.persona.trim() !== '' && !personaSent.has(sessionId)
       const persona = wantsPersona ? body.persona : ''
-      const content = [{ type: 'text', text: composePrompt({ text, convKey, senderName, isOwner: body?.isOwner === true, chime: body?.chime === true, quote, persona }) }]
-      for (const image of images.slice(0, 4)) {
-        const mediaType = typeof image?.mediaType === 'string' ? image.mediaType : ''
-        const data = typeof image?.data === 'string' ? image.data : ''
-        if (!IMAGE_TYPES.has(mediaType) || data === '') continue
-        content.push({ type: 'image', mediaType, data })
+      const content = [{ type: 'text', text: composePrompt({ text: promptText, convKey, senderName, isOwner: body?.isOwner === true, chime: body?.chime === true, quote, persona }) }]
+      for (const image of deliveredImages) {
+        content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
       }
 
       const controller = new AbortController()
@@ -1002,7 +1168,7 @@ export function apply(ctx, rawConfig) {
       }
       // 提示词没送出去就不算已发：失败时下次重试人设
       if (wantsPersona) personaSent.add(sessionId)
-      if (!looksLikePrompt(text)) remember(convKey, `${senderName || '群友'}: ${label}`)
+      rememberInbound()
       return { ok: true, sessionId, accepted: true }
     },
     rebind: async (body) => {
@@ -1287,10 +1453,44 @@ export function apply(ctx, rawConfig) {
     },
   })
 
+  const panelManage = async (action) => {
+    try {
+      const headers = { 'content-type': 'application/json' }
+      if (config.token !== '') headers['x-panel-token'] = config.token
+      const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/api/manage`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action }),
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!response.ok) return { ok: false, error: `HTTP ${response.status}` }
+      return await response.json().catch(() => ({ ok: true }))
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   // Keep the QQ bot alive across DSH restarts: DSH owns its own lifecycle, so
   // the host half re-spawns the supervised bot whenever the panel is missing.
   const ensureBot = async () => {
     if (config.autoStartBot !== true) return
+    // 一键装过就按 install.json 里的 venv 解释器和安装目录启动；独立构建按 profile 的
+    // botDir/pythonPath。路径不全时直接跳过（spawn 的 ENOENT 是异步 error，会崩宿主）。
+    const installed = await readInstall(config.dataDir).catch(() => undefined)
+    const pythonPath = typeof installed?.pythonPath === 'string' && installed.pythonPath !== '' ? installed.pythonPath : config.pythonPath
+    const botDir = typeof installed?.botDir === 'string' && installed.botDir !== '' ? installed.botDir : config.botDir
+    if (pythonPath === '' || botDir === '') {
+      log('bot autostart skipped: pythonPath/botDir 未配置（用设置页的「下载 / 配置机器人」装一次）')
+      return
+    }
+    if (!existsSync(join(botDir, 'main.py'))) {
+      log(`bot autostart skipped: 找不到 ${join(botDir, 'main.py')}`)
+      return
+    }
+    if (!existsSync(pythonPath)) {
+      log(`bot autostart skipped: 解释器不存在 ${pythonPath}`)
+      return
+    }
     // 先比版本再谈存活：机器人"活着但跑旧代码"是最坑的状态（旧 bug 全在、面板也看不出来），
     // 这里必须排在 /health 提前 return 之前。
     try {
@@ -1298,65 +1498,73 @@ export function apply(ctx, rawConfig) {
       if (fresh.updated === true) {
         log(`bot code refreshed: ${fresh.previous} → ${fresh.version}`)
         await restartBot()
+        try {
+          const child = await spawnSupervisor(pythonPath, botDir, true)
+          log(`bot supervisor spawned after refresh (pid ${child.pid})`)
+        } catch (error) {
+          log(`bot supervisor respawn after refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
         return
       }
       if (typeof fresh.error === 'string') log(`bot code refresh failed: ${fresh.error}`)
     } catch (error) {
       log(`bot code refresh failed: ${error instanceof Error ? error.message : String(error)}`)
     }
+    let panelDoc
     try {
       const response = await fetch(`http://127.0.0.1:${config.panelPort ?? 39062}/health`, { signal: AbortSignal.timeout(4000) })
-      if (response.ok) {
-        // 即使磁盘 marker 已等于新版本，supervisor 进程仍可能跑旧代码（历史刷新只重启
-        // child 留下的坑）。用进程自报的 code_version 识破并回收，不依赖 marker。
-        const doc = await response.json().catch(() => ({}))
-        const running = typeof doc.code_version === 'string' ? doc.code_version : ''
-        if (running !== '' && pluginVersion !== '' && running !== pluginVersion) {
-          // 回收只对「一键安装过」的机器生效：那种机器 ensureFresh 会把新代码抄过去。
-          // 独立构建的机器（没有 install.json）按用户约定不接受自动同步 —— 硬回收只会
-          // 每分钟杀一次同一个旧版本，永远追不上。只记一行日志，等用户手动重启。
-          const installed = await readInstall(config.dataDir)
-          if (installed === undefined) {
-            log(`supervisor runs ${running} but plugin is ${pluginVersion}; this host is not one-click installed, waiting for a manual restart`)
-          } else {
-            log(`supervisor runs old code ${running} != ${pluginVersion}; recycling`)
-            await restartBot()
+      if (response.ok) panelDoc = await response.json().catch(() => ({}))
+    } catch {
+      // panel unreachable -> stale or missing supervisor below
+    }
+    if (panelDoc !== undefined) {
+      if (managedPids.size === 0) {
+        // First tick of this DSH session: take ownership and restart once so the
+        // supervisor runs the code in the configured botDir (a manually started
+        // process may be stale or parked). Later ticks must not recycle by version:
+        // .bridge-version can lag behind the plugin on independent builds.
+        log('taking over the bot lifecycle for this DSH session; restarting the supervisor once')
+        await restartBot()
+      } else if (botNeedsStart(panelDoc)) {
+        const started = await panelManage('start')
+        if (started.ok === true) {
+          for (const pid of [panelDoc?.bot?.supervisor, started?.bot?.supervisor]) {
+            if (Number.isInteger(pid) && pid > 0) managedPids.add(pid)
           }
+          log('bot was parked/missing: panel start requested')
+          return
         }
+        log(`panel start failed (${started.error ?? 'unknown'}); recycling supervisor`)
+        await restartBot()
+      } else {
         return
       }
-    } catch {
-      // panel unreachable -> the supervisor is gone, start it
+    } else {
+      // Panel unreachable: the supervisor may still be alive with old code or a parked
+      // child. DSH owns the process: kill stale pids, then start fresh with --start.
+      log('bot panel unreachable: recycling the supervisor for DSH startup')
+      await restartBot()
     }
     try {
-      // 一键装过就按 install.json 里的 venv 解释器和安装目录启动
-      const installed = await readInstall(config.dataDir)
-      const pythonPath = typeof installed?.pythonPath === 'string' && installed.pythonPath !== '' ? installed.pythonPath : config.pythonPath
-      const botDir = typeof installed?.botDir === 'string' && installed.botDir !== '' ? installed.botDir : config.botDir
-      // 没配置 / 路径不存在就明确跳过：spawn 的 ENOENT 是异步 'error' 事件，抛不进 try/catch，会直接崩掉宿主
-      if (pythonPath === '' || botDir === '') {
-        log('bot autostart skipped: pythonPath/botDir 未配置（用设置页的「下载 / 配置机器人」装一次）')
-        return
-      }
-      if (!existsSync(join(botDir, 'main.py'))) {
-        log(`bot autostart skipped: 找不到 ${join(botDir, 'main.py')}`)
-        return
-      }
-      if (!existsSync(pythonPath)) {
-        log(`bot autostart skipped: 解释器不存在 ${pythonPath}`)
-        return
-      }
-      const child = await spawnSupervisor(pythonPath, botDir)
+      const child = await spawnSupervisor(pythonPath, botDir, true)
       log(`bot supervisor spawned (pid ${child.pid})`)
     } catch (error) {
       log(`bot autostart failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   ctx.effect(() => {
-    const first = setTimeout(() => { void ensureBot() }, 8000)
+    const first = setTimeout(() => { void ensureBot() }, 1500)
     const ticker = setInterval(() => { void ensureBot() }, 60000)
-    return () => { clearTimeout(first); clearInterval(ticker) }
-  }, 'dsh-qq-bridge: keep the bot process alive')
+    return () => {
+      clearTimeout(first)
+      clearInterval(ticker)
+      // DSH 关闭/卸载插件时连带结束 supervisor 与 child；下次 DSH 启动再由 ensureBot(--start) 拉起。
+      // 先写 stop.flag：即使当前进程权限不足以 kill supervisor，它也会在 1s 内自己退出并带走 child。
+      try { stopFlagSync(); killBotPidsSync() } catch (error) {
+        log(`lifecycle stop failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }, 'dsh-qq-bridge: own the bot process lifecycle')
 
   // Serve the loopback port for as long as this plugin entry stays loaded.
   ctx.effect(() => {
@@ -1599,9 +1807,10 @@ export function apply(ctx, rawConfig) {
         const keys = convFilter !== '' ? [convFilter] : [...history.keys()]
         const lines = []
         for (const key of keys) {
-          for (const line of history.get(key) ?? []) {
-            if (needle === '' || line.includes(needle)) lines.push(`${key} ${line}`)
-          }
+          const selected = (history.get(key) ?? [])
+            .filter(line => needle === '' || unnumberImageMarks(line).includes(needle))
+            .slice(-limit)
+          for (const line of numberImageLines(selected)) lines.push(`${key} ${line}`)
         }
         return { ok: true, count: lines.slice(-limit).length, lines: lines.slice(-limit) }
       },
