@@ -36,6 +36,8 @@ DeepSeek Harness Host 插件：把 QQ 会话映射成 DSH Session。
 - `ctx.on('approval/request')` 把审批转给主人，返回 `allowed-once` / `rejected` / `cancelled`
 - 只监听已绑定的 Session，其它会话（例如 GUI 里自己开的）不会外泄到 QQ
 
+设置页右上角显示当前 DSH 进程加载的插件版本（`插件 vX.Y.Z`），刷新页面即可确认是否已加载新版本。
+
 ## 配置（profile 条目 `qq-bridge` 的 config）
 
 | 键 | 默认 | 说明 |

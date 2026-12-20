@@ -1443,7 +1443,7 @@ export function apply(ctx, rawConfig) {
       const action = String(body?.action || 'read')
       if (action === 'write') {
         const merged = await saveSettings(body?.patch)
-        return { ok: true, settings: merged }
+        return { ok: true, settings: merged, version: pluginVersion }
       }
       if (action === 'catalog') {
         const controller = host.modelController
@@ -1456,7 +1456,7 @@ export function apply(ctx, rawConfig) {
           return { ok: false, error: error instanceof Error ? error.message : String(error) }
         }
       }
-      return { ok: true, settings: effectiveSettings(Object.assign(currentSettings(), await readSettingsFromDisk())) }
+      return { ok: true, settings: effectiveSettings(Object.assign(currentSettings(), await readSettingsFromDisk())), version: pluginVersion }
     },
     approval: async (body) => {
       const approvalId = typeof body?.approvalId === 'string' ? body.approvalId : ''

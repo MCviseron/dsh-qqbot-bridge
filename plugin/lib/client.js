@@ -221,6 +221,7 @@ window.__ModuleLoader__.load({
       const [paused, setPaused] = React.useState(false)
       const [follow, setFollow] = React.useState(true)
       const [tab, setTab] = React.useState("settings")
+      const [pluginVersion, setPluginVersion] = React.useState("")
       const [dash, setDash] = React.useState(null)
       const [dashRange, setDashRange] = React.useState("1h")
       const [dashGroup, setDashGroup] = React.useState("")
@@ -271,6 +272,7 @@ window.__ModuleLoader__.load({
           if (result && result.ok === true) {
             confirmedSettings.current = result.settings
             setPluginSettings(result.settings)
+            if (typeof result.version === "string" && result.version !== "") setPluginVersion(result.version)
             setSettingsNote("")
           } else {
             setPluginSettings(previous)
@@ -299,7 +301,11 @@ window.__ModuleLoader__.load({
         void (async function () {
           try {
             const result = await bridgeSettings({ action: "read" })
-            if (result && result.ok === true) { confirmedSettings.current = result.settings; setPluginSettings(result.settings) }
+            if (result && result.ok === true) {
+              confirmedSettings.current = result.settings
+              setPluginSettings(result.settings)
+              if (typeof result.version === "string" && result.version !== "") setPluginVersion(result.version)
+            }
           } catch (error) { setSettingsNote("读取插件开关失败（39061 未就绪）") }
         })()
       }, [])
@@ -1068,7 +1074,10 @@ window.__ModuleLoader__.load({
       return h("div", { style: Object.assign({}, T.page, T.pageTight) },
         h("style", { key: "qq-scroll-css" }, SCROLLBAR_CSS),
         h("div", { style: T.inner },
-          h("div", { style: { paddingTop: 24 } }, tabBar),
+          h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", paddingTop: 24 } },
+            tabBar,
+            h("span", { style: T.badge, title: "当前 DSH 进程加载的插件版本", "data-qq-plugin-version": pluginVersion || "unknown" },
+              pluginVersion ? ("插件 v" + pluginVersion) : "插件版本未知")),
           h("div", { style: Object.assign({}, T.stickyBar, T.stickyTop) },
             h("div", { style: T.actions },
               h("span", { style: T.badge }, dot(!!bot.running), "进程 · " + (bot.running ? "运行中" : "已停止")),

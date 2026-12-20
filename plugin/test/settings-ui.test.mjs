@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const source = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
+const hostSource = readFileSync(join(here, '..', 'lib', 'index.js'), 'utf8')
 
 const failures = []
 function check(condition, label) {
@@ -59,6 +60,8 @@ const approvalAt = source.indexOf('审批与提问')
 check(modelAt > 0, '存在模型路由分区')
 check(modelAt < approvalAt, '分区顺序：模型路由 → 审批与提问')
 check(source.includes('action: "catalog"'), '面板向宿主请求模型目录')
+check(source.includes('插件 v') && source.includes('setPluginVersion(result.version)'), '设置页右上角显示当前加载的插件版本')
+check(hostSource.includes('version: pluginVersion'), '宿主 /settings 回传当前加载的插件版本')
 
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' 项设置页规则被违反，见 plugin/docs/settings-ui-rules.md')

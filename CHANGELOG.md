@@ -13,6 +13,17 @@
 
 ---
 
+## [0.7.4] - 2026-12-21
+
+### 新增
+
+- **设置页右上角显示当前加载的插件版本**：顶部 tab 行右侧显示 `插件 vX.Y.Z`，悬停提示“当前 DSH 进程加载的插件版本”。版本由宿主 `/settings` 的 `read` / `write` 响应回传 `pluginVersion`，刷新页面即可确认 DSH 当前加载的是哪一版，不再需要靠日志猜。
+- `plugin/README.md` 补充说明：设置页右上角可查看已加载的插件版本。
+
+### 测试
+
+- `plugin/test/settings-ui.test.mjs` 增加守卫：设置页渲染版本徽标、客户端接收 `result.version`、宿主 `/settings` 回传 `version: pluginVersion`。
+
 ## [0.7.3] - 2026-12-20
 
 ### 修复
