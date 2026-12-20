@@ -50,6 +50,17 @@ export const DEFAULT_CONFIG = {
 }
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const JOIN_MARK_SOURCE = '\\[\\[\\s*join\\s*[:：]?\\s*([0-3])\\s*(?:[)）]\\s*)*\\]{1,2}'
+const JOIN_MARK_RE = new RegExp(JOIN_MARK_SOURCE, 'i')
+const JOIN_MARK_GLOBAL_RE = new RegExp(JOIN_MARK_SOURCE, 'gi')
+
+/** Tolerant parse for model-written join markers (e.g. [[join:2]], [[join:2)]]). */
+export function parseJoinMark(text) {
+  const raw = String(text ?? '')
+  const match = raw.match(JOIN_MARK_RE)
+  if (match === null) return { score: null, text: raw }
+  return { score: Number(match[1]), text: raw.replace(JOIN_MARK_GLOBAL_RE, '').trim() }
+}
 
 /** Supervisor argv for a DSH-owned start (force desired_running on) or a manual restart. */
 export function supervisorArgs(forceStart = false) {
@@ -1387,7 +1398,12 @@ export function apply(ctx, rawConfig) {
         transcript,
         '',
         '输出格式（严格两行）：',
-        '第一行：[[join: 0~3]]（3=必须接，2=想接，1=可接可不接，0=不说）',
+        '第一行只能是下面四行之一，原样复制（结尾是两个 ]，不要加括号）：',
+        '[[join:0]]',
+        '[[join:1]]',
+        '[[join:2]]',
+        '[[join:3]]',
+        '（含义：3=必须接，2=想接，1=可接可不接，0=不说）',
         '第二行：一句话理由（不超过 40 字）',
       ].filter(line => line !== '').join('\n')
 
@@ -1407,13 +1423,13 @@ export function apply(ctx, rawConfig) {
       const answer = String(await verdict)
       const lines = answer.split('\n').map(line => line.trim()).filter(line => line !== '')
       const head = (lines[0] ?? '').toUpperCase()
-      const joinMatch = answer.match(/\[\[\s*join\s*:\s*([0-3])\s*\]\]/i)
-      const score = joinMatch ? Number(joinMatch[1]) : null
+      const parsedJoin = parseJoinMark(answer)
+      const score = parsedJoin.score
       const legacyReply = head.startsWith('REPLY')
       const legacySkip = head.startsWith('SKIP')
       const needReply = score !== null ? score >= threshold : legacyReply
       const decisive = score !== null || legacyReply || legacySkip
-      const noteSource = score !== null ? answer.replace(joinMatch[0], '') : lines.slice(1).join(' ')
+      const noteSource = score !== null ? parsedJoin.text : lines.slice(1).join(' ')
       return {
         ok: decisive,
         needReply,

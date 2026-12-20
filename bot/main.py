@@ -104,7 +104,11 @@ if not STICKER_DIR.exists():
 # 模型想发表情包时写 [[sticker: 名字]]，机器人从 assets/stickers 里取图发出去
 STICKER_MARK = re.compile(r"\[\[sticker\s*[:：]\s*([^\]]+?)\]\]", re.IGNORECASE)
 NO_REPLY_MARK = "[NO_REPLY]"
-JOIN_MARK_RE = re.compile(r"\[\[\s*join\s*:\s*([0-3])\s*\]\]", re.IGNORECASE)
+# 模型偶尔会把收尾写成 "[[join:2)]]" / "[[join:2)]" / 中文括号：
+# 判分与清洗共用这一条容错规则，宁可吞掉合法标记的一部分，也不能让标记漏到 QQ。
+JOIN_MARK_RE = re.compile(r"\[\[\s*join\s*[:：]?\s*([0-3])\s*(?:[)）]\s*)*\]{1,2}", re.IGNORECASE)
+# 连 JOIN_MARK_RE 都无法识别的残缺标记（如 "[[join:2"）：只在行首兜底整行隐藏。
+JOIN_LEAK_LINE_RE = re.compile(r"(?im)^[ \t]*\[\[\s*join\b[^\n\r]*")
 
 # 模型用这个标记把本地文件交回 QQ：[[send_file: D:\path\pic.png]]
 SEND_FILE_MARK = re.compile(r"\[\[(?:send_file|send_image|发送文件|发图)\s*[:：]\s*([^\]]+?)\]\]", re.IGNORECASE)
@@ -156,6 +160,7 @@ def clean_marks(text: str) -> str:
     out = str(text or "")
     for pattern in (JOIN_MARK_RE, SEND_FILE_MARK, STICKER_MARK):
         out = pattern.sub("", out)
+    out = JOIN_LEAK_LINE_RE.sub("", out)
     if NO_REPLY_MARK in out:
         out = out.replace(NO_REPLY_MARK, "")
     out = STREAM_HOLD_RE.sub("", out)
@@ -3429,6 +3434,10 @@ class DSHBot(Client):
                     self._bump("judge_silent")
                     await self._drain_queued(conv_key)
                     return
+            elif JOIN_LEAK_LINE_RE.search(text):
+                # 兜底：解析失败但明显是残缺 join 标记，也不能把 "[[join:2" 发到 QQ。
+                log.warning("malformed join marker stripped in %s", conv_key)
+                text = JOIN_LEAK_LINE_RE.sub("", text).strip()
             if NO_REPLY_MARK in text:
                 if self._chat_turns.pop(conv_key, False):
                     self._judge_streaks()[conv_key] = self._judge_streaks().get(conv_key, 0) + 1
@@ -4209,8 +4218,13 @@ class DSHBot(Client):
         if self.rt_bool("judge_score_output", True):
             format_rules = [
                 "输出格式：",
-                "第一行只写 [[join: 0~3]]（3=必须接，2=想接，1=可接可不接，0=不说）",
-                "第二行起写你想说的话；不想说时整条只留 [[join: 0]]。",
+                "第一行只能是下面四行之一，原样复制（结尾是两个 ]，不要加括号）：",
+                "[[join:0]]",
+                "[[join:1]]",
+                "[[join:2]]",
+                "[[join:3]]",
+                "（含义：3=必须接，2=想接，1=可接可不接，0=不说）",
+                "第二行起写你想说的话；不想说时整条只留 [[join:0]]。",
             ]
         else:
             format_rules = ["不想说话时整条只回 [NO_REPLY]，其余情况直接写你想说的话。"]

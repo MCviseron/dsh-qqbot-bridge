@@ -137,7 +137,7 @@ async def main():
     sent = bot.bridge.calls[-1]["text"] if bot.bridge.calls else ""
     failures += check(
         "判断提示词给出说话对象并留出口",
-        "最后一句来自" in sent and ("NO_REPLY" in sent or "[[join: 0~3]]" in sent),
+        "最后一句来自" in sent and ("NO_REPLY" in sent or "[[join:0]]" in sent),
         "",
     )
 
