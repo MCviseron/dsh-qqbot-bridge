@@ -109,6 +109,27 @@ NO_REPLY_MARK = "[NO_REPLY]"
 JOIN_MARK_RE = re.compile(r"\[\[\s*join\s*[:：]?\s*([0-3])\s*(?:[)）]\s*)*\]{1,2}", re.IGNORECASE)
 # 连 JOIN_MARK_RE 都无法识别的残缺标记（如 "[[join:2"）：只在行首兜底整行隐藏。
 JOIN_LEAK_LINE_RE = re.compile(r"(?im)^[ \t]*\[\[\s*join\b[^\n\r]*")
+C2C_SUGGEST_LIMIT = 3
+C2C_SUGGEST_CHARS = 20
+
+
+def normalize_suggestions(value: Any) -> List[Dict[str, str]]:
+    """SDK suggest_prompt: at most 3 non-empty {text} items, each <=20 chars."""
+    raw = value if isinstance(value, list) else ([value] if isinstance(value, (str, dict)) else [])
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for item in raw:
+        if len(out) >= C2C_SUGGEST_LIMIT:
+            break
+        text_value = item.get("text") if isinstance(item, dict) else item
+        text = " ".join(str(text_value or "").split())
+        if not text:
+            continue
+        text = text[:C2C_SUGGEST_CHARS].strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append({"text": text})
+    return out
 
 # 模型用这个标记把本地文件交回 QQ：[[send_file: D:\path\pic.png]]
 SEND_FILE_MARK = re.compile(r"\[\[(?:send_file|send_image|发送文件|发图)\s*[:：]\s*([^\]]+?)\]\]", re.IGNORECASE)
@@ -1866,7 +1887,7 @@ class DSHBot(Client):
         return images, skipped
 
     # -- sending ------------------------------------------------------------ #
-    async def send_text(self, conv_key: str, text: str, *, keyboard: Optional[Dict[str, Any]] = None) -> None:
+    async def send_text(self, conv_key: str, text: str, *, keyboard: Optional[Dict[str, Any]] = None, suggest: Optional[List[Dict[str, str]]] = None) -> None:
         """Send text to one conversation, chunked and within QQ's reply limits."""
         target = self.targets.get(conv_key) or self._target_from_key(conv_key)
         if target is None:
@@ -1892,8 +1913,14 @@ class DSHBot(Client):
             log.warning("skip duplicate send to %s (same text within %.0fs)", conv_key, now - last[1])
             return
         self._last_sent[conv_key] = (text, now)
-        for index, chunk in enumerate(chunk_text(text, self.rt_int("max_chars", self.config.max_chars))):
-            await self._send_chunk(target, chunk, keyboard=keyboard if index == 0 else None)
+        chunks = chunk_text(text, self.rt_int("max_chars", self.config.max_chars))
+        for index, chunk in enumerate(chunks):
+            await self._send_chunk(
+                target,
+                chunk,
+                keyboard=keyboard if index == 0 else None,
+                suggest=suggest if index == len(chunks) - 1 else None,
+            )
 
     async def _post(
         self,
@@ -1903,6 +1930,7 @@ class DSHBot(Client):
         keyboard: Optional[Dict[str, Any]],
         msg_id: Optional[str],
         markdown: bool,
+        suggest_prompt: Optional[List[Dict[str, str]]] = None,
     ) -> Any:
         self._msg_seq += 1
         payload: Dict[str, Any] = {"msg_seq": self._msg_seq}
@@ -1910,6 +1938,8 @@ class DSHBot(Client):
             payload["msg_id"] = msg_id
         if keyboard is not None:
             payload["keyboard"] = keyboard
+        if target.kind == "c2c" and suggest_prompt:
+            payload["suggest_prompt"] = suggest_prompt
         if markdown:
             payload["msg_type"] = 2
             payload["markdown"] = {"content": chunk}
@@ -2042,17 +2072,20 @@ class DSHBot(Client):
 
         return _AT_ALIAS_RE.sub(replace_guard, alias(text))
 
-    async def _send_chunk(self, target: Target, chunk: str, *, keyboard: Optional[Dict[str, Any]]) -> None:
+    async def _send_chunk(self, target: Target, chunk: str, *, keyboard: Optional[Dict[str, Any]], suggest: Optional[List[Dict[str, str]]] = None) -> None:
         # QQ renders 按钮 only under a Markdown message (msg_type=2) for group/
         # C2C chats, so a keyboard forces the markdown path.
         chunk = self._readable_at(chunk, target)
         md_auto = self.rt_bool("md_auto", self.config.md_auto)
+        # Suggest prompts only ride on plain text / markdown, never keyboard messages.
+        suggest_prompt = normalize_suggestions(suggest) if target.kind == "c2c" and keyboard is None else []
         # @ 标签只有 markdown 消息支持（QQ 文档：文本交互 → 使用 @ 能力）
         wants_at = "<qqbot-at-" in chunk
         use_markdown = keyboard is not None or wants_at or (md_auto and looks_like_markdown(chunk))
         msg_id = target.passive_slot()
         try:
-            await self._post(target, chunk, keyboard=keyboard, msg_id=msg_id, markdown=use_markdown)
+            await self._post(target, chunk, keyboard=keyboard, msg_id=msg_id, markdown=use_markdown,
+                             suggest_prompt=suggest_prompt or None)
             log.info(
                 "sent %s (%d chars, %s) to %s",
                 "markdown" if use_markdown else "text",
@@ -2069,7 +2102,8 @@ class DSHBot(Client):
                 log.warning("skip proactive message: group %s does not allow it", target.conv_key)
                 return
         try:
-            await self._post(target, chunk, keyboard=None, msg_id=None, markdown=False)
+            await self._post(target, chunk, keyboard=None, msg_id=None, markdown=False,
+                             suggest_prompt=suggest_prompt or None)
         except Exception as error:  # noqa: BLE001 - nothing left to try
             log.error("proactive plain send failed (%s): %s", type(error).__name__, error)
 
@@ -3473,7 +3507,8 @@ class DSHBot(Client):
             if not hasattr(self, "_reply_texts"):
                 self._reply_texts = {}
             self._reply_texts[conv_key] = text
-            await self.send_text(conv_key, text)
+            reply_suggest = normalize_suggestions(event.get("suggest"))
+            await self.send_text(conv_key, text, suggest=reply_suggest or None)
             self._bot_spoke_at[conv_key] = time.time()
             if not had_media:
                 await self._maybe_decorate(conv_key)
@@ -3516,47 +3551,109 @@ class DSHBot(Client):
         }
 
     async def _stream_post(self, target: Target, state: Dict[str, Any], done: bool) -> bool:
-        """One frame. index is allocated strictly increasing, only after a success."""
-        body = clean_marks(str(state.get("text") or "")).strip()
+        """One frame. index is allocated strictly increasing, only after a success.
+
+        Normal replies keep the exact original replace/state-10 protocol. Replies carrying
+        suggest_prompt use the SDK's official append protocol for every frame (state=1
+        deltas, then empty state=20 with suggest_prompt); mixing append after replace
+        is rejected by the platform.
+        """
+        full_text = str(state.get("text") or "")
+        body = clean_marks(full_text).strip()
         if not body:
             return True
-        payload: Dict[str, Any] = {
-            "input_mode": "replace",
-            "input_state": 10 if done else 1,
-            "content_type": "markdown",
-            "content_raw": body,
-            "event_id": state["event_id"],
-            "msg_seq": int(state["msg_seq"]),
-            "index": int(state["index"]),
-        }
-        if target.last_msg_id:
-            payload["msg_id"] = target.last_msg_id
-        if state.get("stream_msg_id"):
-            payload["stream_msg_id"] = state["stream_msg_id"]
-        http = getattr(self.api, "_http", None)
-        previous = getattr(http, "base_url", None)
-        try:
-            if previous:
-                # stream_messages lives on the sgroup host; the SDK default
-                # (api.bot.qq.com) answers 50015001 "系统繁忙" for it.
-                http.base_url = SG_GROUP_BASE_URL
-            response = await self.api.post_c2c_stream_message(openid=target.openid, **payload)
-        except Exception as error:  # noqa: BLE001 - a refused frame must never lose the answer
-            message = str(error)
-            log.warning("stream frame failed (%s): %s", type(error).__name__, message)
-            if "其它流式消息发送中" in message or "引导已经结束" in message:
-                self._hold_stream(target.conv_key, "platform reports another open stream")
-            return False
-        finally:
-            if previous:
-                http.base_url = previous
-        if isinstance(response, dict) and response.get("id") and not state.get("stream_msg_id"):
-            state["stream_msg_id"] = response["id"]
-        state["index"] = int(state["index"]) + 1
-        state["sent_text"] = state["text"]
-        state["last"] = time.time()
-        self._persist_streams()
-        return True
+        suggestions = normalize_suggestions(state.get("suggest")) if done else []
+        sent_body = str(state.get("sent_body") or "").strip()
+
+        async def send(input_state: int, content: str, input_mode: str, suggest_prompt: Optional[List[Dict[str, str]]] = None) -> bool:
+            payload: Dict[str, Any] = {
+                "input_mode": input_mode,
+                "input_state": input_state,
+                "content_type": "markdown",
+                "content_raw": content,
+                "event_id": state["event_id"],
+                "msg_seq": int(state["msg_seq"]),
+                "index": int(state["index"]),
+            }
+            if target.last_msg_id:
+                payload["msg_id"] = target.last_msg_id
+            if state.get("stream_msg_id"):
+                payload["stream_msg_id"] = state["stream_msg_id"]
+            if suggest_prompt:
+                payload["suggest_prompt"] = suggest_prompt
+            http = getattr(self.api, "_http", None)
+            previous = getattr(http, "base_url", None)
+            try:
+                if previous:
+                    # stream_messages lives on the sgroup host; the SDK default
+                    # (api.bot.qq.com) answers 50015001 "系统繁忙" for it.
+                    http.base_url = SG_GROUP_BASE_URL
+                response = await self.api.post_c2c_stream_message(openid=target.openid, **payload)
+            except Exception as error:  # noqa: BLE001 - a refused frame must never lose the answer
+                message = str(error)
+                log.warning("stream frame failed (%s): %s", type(error).__name__, message)
+                if "其它流式消息发送中" in message or "引导已经结束" in message:
+                    self._hold_stream(target.conv_key, "platform reports another open stream")
+                return False
+            finally:
+                if previous:
+                    http.base_url = previous
+            if isinstance(response, dict) and response.get("id") and not state.get("stream_msg_id"):
+                state["stream_msg_id"] = response["id"]
+            state["index"] = int(state["index"]) + 1
+            state["sent_text"] = state["text"]
+            state["sent_body"] = clean_marks(full_text).strip() if input_mode == "append" else clean_marks(content).strip()
+            if input_mode == "append":
+                # 官方自动建议示例：append 分片的 msg_seq 逐帧递增（replace 示例固定不变）。
+                state["msg_seq"] = int(state["msg_seq"]) + 1
+            state["last"] = time.time()
+            self._persist_streams()
+            return True
+
+        if state.get("append_mode"):
+            # 官方自动建议示例：全部 append，正文只发未下发后缀，最后空正文 state=20 带建议。
+            if not sent_body:
+                suffix = body
+            elif body.startswith(sent_body):
+                suffix = body[len(sent_body):]
+            else:
+                log.warning("stream append prefix changed in %s; closing with streamed content", target.conv_key)
+                suffix = ""
+            if suffix:
+                if not await send(1, suffix, "append"):
+                    log.warning("stream append frame failed in %s; closing normally", target.conv_key)
+                    return await send(10, body, "replace")
+            if done:
+                if suggestions:
+                    # 给平台/客户端留出应用最后一帧正文的时间；紧跟着空 state=20 收尾会丢掉最后一帧。
+                    wait = 0.5 - (time.time() - float(state.get("last", 0.0)))
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    if await send(20, "", "append", suggestions):
+                        return True
+                    log.warning("stream suggest close failed in %s; closing normally without suggestions", target.conv_key)
+                close_body = sent_body if sent_body and not body.startswith(sent_body) else body
+                return await send(10, close_body, "replace")
+            return True
+
+        # 无建议的原版 replace 流式（含 state=10 收尾）完全不变。
+        if done and suggestions:
+            # 兜底：工具在流已经用 replace 开始后才给建议（无法切协议）时，沿用原版
+            # replace 收尾；state=20 失败则退回 state=10（不丢正文）。
+            if sent_body != body:
+                if not sent_body or body.startswith(sent_body):
+                    if not await send(1, body, "replace"):
+                        return await send(10, body, "replace")
+                else:
+                    log.warning("stream final differs from sent prefix in %s; closing with streamed content", target.conv_key)
+                    if await send(20, "", "append", suggestions):
+                        return True
+                    return await send(10, sent_body or body, "replace")
+            if await send(20, body, "replace", suggestions):
+                return True
+            log.warning("stream suggest close failed in %s; closing normally without suggestions", target.conv_key)
+            return await send(10, body, "replace")
+        return await send(10 if done else 1, body, "replace")
 
     def _mark_streamed(self, conv_key: str, state: Dict[str, Any]) -> None:
         """把这回合记成「已经流式送出」，好让 turn/end 的耐久回复被抑制。"""
@@ -3619,7 +3716,10 @@ class DSHBot(Client):
             if state is None:
                 self._bump("streams")
                 state = self._new_stream_state(conv_key, target, str(event.get("turnId") or ""))
+                state["append_mode"] = bool(event.get("append"))
                 self._streams[conv_key] = state
+            if final:
+                state["suggest"] = normalize_suggestions(event.get("suggest"))
             if delta:
                 if final:
                     # 最终事件可能是「整段文本」（deltas 已经逐段流过），也可能只是最后一片。

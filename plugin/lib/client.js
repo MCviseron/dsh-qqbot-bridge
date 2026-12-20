@@ -466,7 +466,7 @@ window.__ModuleLoader__.load({
         sticker_auto: true, sticker_probability: 0.35, sticker_min_gap: 2, sticker_recent: 5, sticker_blacklist: "",
         // 旧机器人进程的 config 里没有这个键：先按「仅@消息」的当前值兜底，升级后语义一致
         group_at_cmd_only: state.config && state.config.group_at_only === true,
-        takeoverAllSessions: false, questionChannel: false, approvalTimeoutMs: 150000,
+        takeoverAllSessions: false, c2cAutoSuggest: false, questionChannel: false, approvalTimeoutMs: 150000,
         modelGroup: { provider: "", model: "", reasoningEffort: "" }, modelC2c: { provider: "", model: "", reasoningEffort: "" },
       }
       const value = function (key) {
@@ -1184,6 +1184,9 @@ window.__ModuleLoader__.load({
                 onChange: function (event) { setValue(item[0], event.target.value) },
               }))
           }),
+          h("div", { style: T.sectionTitle }, "私聊"),
+          h(Row, { key: "c2c-auto-suggest", title: "私聊自动建议", hint: "开启后 Agent 可通过 qq_suggest 为私聊回复提供 1~3 条自动建议（每条 ≤20 字）；关闭时不显示任何自动建议" },
+            h(Switch, { checked: !!pluginValue("c2cAutoSuggest"), label: "私聊自动建议", onChange: function (next) { void savePluginSetting("c2cAutoSuggest", next) } })),
           h("div", { style: T.sectionTitle }, "模型路由（按群聊 / 私聊分别指定；跟随 profile 时不钉）"),
           modelNote ? h("div", { style: T.hint }, modelNote) : null,
           modelRow("modelGroup", "群聊模型", "QQ 群聊会话使用的模型；留空跟随 profile"),

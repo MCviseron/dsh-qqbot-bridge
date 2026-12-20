@@ -62,6 +62,9 @@ check(modelAt < approvalAt, '分区顺序：模型路由 → 审批与提问')
 check(source.includes('action: "catalog"'), '面板向宿主请求模型目录')
 check(source.includes('插件 v') && source.includes('setPluginVersion(result.version)'), '设置页右上角显示当前加载的插件版本')
 check(hostSource.includes('version: pluginVersion'), '宿主 /settings 回传当前加载的插件版本')
+check(fallback.includes('c2cAutoSuggest'), 'FALLBACK 覆盖 c2cAutoSuggest')
+check(source.includes('私聊自动建议') && source.includes('savePluginSetting("c2cAutoSuggest"'), '设置页存在私聊自动建议开关')
+check(hostSource.includes("'c2cAutoSuggest'") && hostSource.includes('name: "qq_suggest"'), '宿主持久化开关并注册 qq_suggest 工具')
 
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' 项设置页规则被违反，见 plugin/docs/settings-ui-rules.md')

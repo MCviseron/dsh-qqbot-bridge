@@ -13,6 +13,29 @@
 
 ---
 
+## [0.8.0] - 2026-12-21
+
+### 新增
+
+- **私聊自动建议（Agent 工具 + SDK `suggest_prompt`）**：依据 SDK 0.5.0 文档，在私聊消息下方显示自动建议文本。
+  - SDK：`post_c2c_message(..., suggest_prompt=[{"text":"..."}])`（最多 3 条、每条 ≤20 汉字、仅文本/Markdown）；流式只有 `input_state=20` 的末片可携带 `suggest_prompt`，需要自动建议时正文发完不能发送 `input_state=10`。
+  - 插件：新增 `qq_suggest` 工具与持久化开关 `c2cAutoSuggest`（设置页「私聊」分区「私聊自动建议」，存 `dataDir/settings.json`）；开关打开时私聊提示词要求 Agent 在最终回答前调用工具，`suggest` 随 `stream` / `reply` 事件发给 bot；关闭时提示词不变、工具拒绝写入、事件不带 `suggest`。
+  - bot：`send_text` 最后一片 / 降级普通消息把建议转换为 `suggest_prompt`；无建议流式完全走原版 `replace` / `state=10`，有建议的流式回合按官方 append 示例全程使用 `input_mode=append`（正文 `state=1 append` 增量、空正文 `state=20 append` + `suggest_prompt`），并按官方示例逐帧递增 `msg_seq`（普通 replace 流式保持固定 `msg_seq`）。
+  - 依赖：`bot/requirements.txt` 与一键安装器提升 `viseron-qqbotpy>=0.5.0`。
+- **一键安装副本随 DSH 启动自动升级兜底**：插件 `ensureBot` 首次心跳检查一键安装副本——版本低于当前插件，或同版本但代码与随包源码逐文件不一致时，自动执行完整一键安装流程（查找 Python → 复用/补齐 venv → 按 requirements 升级依赖 SDK → 复制代码 → 写配置 → 启动），随后自动重启守护进程加载新副本；已是最新则跳过，副本版本更高时不回退，未一键安装时不自动安装；失败只记日志，保留设置页「一键配置」/ `/install` 手动兜底。
+
+### 修复
+
+- **私聊流式自动建议不打断流式 / 不丢字**：有建议的 append 流在发送最后一帧正文后先等待平台/客户端刷新（最多 0.5 秒）再发送空正文 `state=20` + `suggest_prompt`——紧随最后一帧立即发 `state=20` 会丢掉最后一段正文；`state=20` 被拒时退回原版 `state=10` 关闭。插件在建议回合的所有 `stream` 事件上标记 `append: true`，并补发无增量分段的非 final 事件，避免丢段。
+- **`bridge.log` 日志时间改用本地时区**：插件日志从 `toISOString()` 的 UTC（`Z`）改为带本地偏移的 ISO 时间（如 `2026-12-21T03:00:40.123+08:00`），与 bot/QQ 的本地时间一致。
+
+### 测试
+
+- 新增 `bot/test_c2c_suggest.py` / `plugin/test/auto-suggest.test.mjs`：覆盖开关持久化、`qq_suggest` 校验/拒绝、事件 `suggest`、append 多帧/msg_seq 递增、最后一帧等待、无建议原版 replace 流式与 state=20 回退。
+- 新增 `plugin/test/auto-upgrade.test.mjs`：旧版副本触发升级（含 pip/launch）、同版本旧代码触发升级、最新版不重复执行、更高版本不回退、未安装不动、手动 `start()` 仍可重装，以及启动心跳接线守卫。
+- 新增 `plugin/test/log-time.test.mjs`：本地时区偏移格式与 UTC 转换。
+- CI（`.github/workflows/publish-plugin.yml`）纳入以上新增插件测试。
+
 ## [0.7.4] - 2026-12-21
 
 ### 新增

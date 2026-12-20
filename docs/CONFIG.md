@@ -106,6 +106,7 @@
 | `contextLines` | `12` | 群聊滚动上下文行数 |
 | `modelProvider` / `model` / `reasoningEffort` | 空 | 桥接会话的兜底模型。设置页「模型路由」里没给某通道指定模型时用它；三项都留空则不钉模型，沿用 DSH 会话默认 |
 | `autoStartBot` | `true` | DSH 生命周期：插件启动时用 `bot/main.py --start` 接管并拉起 supervisor；DSH 关闭时写 `stop.flag` 停掉 supervisor+child |
+| `c2cAutoSuggest`（设置页持久化到 `settings.json`） | `false` | 「私聊自动建议」开关；打开后 Agent 在私聊最终回答前可调用 `qq_suggest` 提供 1~3 条建议，每条 ≤20 字；有建议的流式回合走 append + 空 `state=20` + `suggest_prompt`（正文末帧后等 0.5 秒再收尾）；关闭时行为与旧版一致 |
 | `streamEnabled` / `streamIntervalMs` | `true` / `250` | 插件侧把 token 增量推给机器人 |
 | `quoteContextChars` | `300` | 提示词里被引用原文的长度上限 |
 
@@ -115,6 +116,7 @@
 
 - **DSH 左侧导航栏「QQ 机器人」** —— 开关、数字、凭据、启停按钮、实时日志（最近 200 行）；
 - DSH 内：设置 → 「QQ 机器人」——同一批开关（官方样式、官方 token），与网页设置**并存**，改哪个都生效
+- **私聊自动建议**：设置页「私聊」分区开关 `c2cAutoSuggest`（默认关），存插件数据目录 `settings.json`；打开后提示词会要求 Agent 在最终回答前调用 `qq_suggest` 工具（1~3 条、每条 ≤20 字），bot 通过 SDK `suggest_prompt` 把建议挂到该条私聊回复下：无建议回合保持原版 `replace` / `state=10` 流式；有建议回合全程 `input_mode=append`（正文 `state=1 append`、逐帧递增 `msg_seq`，最后一帧正文后等 0.5 秒，再发空正文 `state=20 append` + `suggest_prompt`；`state=10` 仅在 `state=20` 失败时回退）。
 - **模型路由**：「模型路由」分区给群聊 / 私聊分别选 provider → model → 推理强度。下拉项来自宿主 `modelController.catalog()`，目录不可用时退回手填。值存在插件数据目录的 `settings.json` 的 `modelGroup` / `modelC2c`，不在 `bot/config.json`；留空 = 跟随 profile 的 `modelProvider/model/reasoningEffort`。改完该通道已绑定的会话在**下一条消息**重新 `selectModel`，另一通道不受影响；要彻底不钉模型就把 profile 那三项也留空。。
 ## 群聊 @ 人的实现与限制（对齐官方 text-chain 文档）
 

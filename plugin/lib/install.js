@@ -4,7 +4,7 @@
  * 安装器不认识设置面板，只认参数与回调，方便离线测试。
  */
 import { spawn } from 'node:child_process'
-import { cp, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 
 export const STEPS = ['查找 Python', '创建 venv', '安装依赖', '复制机器人代码', '写入配置', '启动守护进程']
@@ -14,7 +14,7 @@ const SKIP_DIRS = new Set(['state', 'logs', '__pycache__', '.pytest_cache', '.gi
 // .env 里是 AppID / AppSecret，绝不能随包或进安装目录
 const SKIP_FILES = new Set(['config.json', '.env', 'state.json', 'groups.json', 'members.json', 'store.json'])
 
-const REQUIREMENTS = ['aiohttp>=3.7,<4', 'Pillow>=10', 'viseron-qqbotpy>=0.4.4']
+const REQUIREMENTS = ['aiohttp>=3.7,<4', 'Pillow>=10', 'viseron-qqbotpy>=0.5.0']
 const MIRROR = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 const ALIYUN = 'https://mirrors.aliyun.com/pypi/simple'
 
@@ -81,6 +81,56 @@ async function exists(path) {
   }
 }
 
+const COMPARE_SKIP_FILES = new Set([...SKIP_FILES, '.bridge-version', '.bridge-source-hash'])
+
+/** Compare dotted versions; non-numeric parts are ignored (numeric prefix). */
+export function compareVersions(a, b) {
+  const parse = (v) => String(v ?? '').trim().replace(/^v/i, '').split('.').map((part) => {
+    const n = Number.parseInt(part, 10)
+    return Number.isFinite(n) ? n : 0
+  })
+  const left = parse(a)
+  const right = parse(b)
+  const length = Math.max(left.length, right.length)
+  for (let i = 0; i < length; i += 1) {
+    const x = left[i] ?? 0
+    const y = right[i] ?? 0
+    if (x !== y) return x > y ? 1 : -1
+  }
+  return 0
+}
+
+/** Files the installer would copy (source of truth for code comparison). */
+async function listSourceFiles(root, current = root, out = []) {
+  for (const entry of await readdir(current, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue
+      await listSourceFiles(root, join(current, entry.name), out)
+    } else if (entry.isFile()) {
+      if (COMPARE_SKIP_FILES.has(entry.name)) continue
+      out.push(relative(root, join(current, entry.name)))
+    }
+  }
+  return out.sort()
+}
+
+/** True when every source file exists in the installed copy with identical bytes. */
+export async function sourceMatchesInstalled(sourceDir, botDir) {
+  const files = await listSourceFiles(sourceDir)
+  for (const rel of files) {
+    try {
+      const [source, installed] = await Promise.all([
+        readFile(join(sourceDir, rel)),
+        readFile(join(botDir, rel)),
+      ])
+      if (!source.equals(installed)) return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
 export class Installer {
   #dataDir
   /** 随包机器人源码目录（可先留空，安装前再解析）。 */
@@ -130,13 +180,50 @@ export class Installer {
     this.#log(text)
   }
 
-  /** 后台开始安装；重复点击不会并行跑第二份。 */
-  start(options = {}) {
-    if (this.#busy) return { ok: true, alreadyRunning: true, state: this.state() }
+  #begin() {
+    if (this.#busy) return false
     this.#busy = true
     this.#state = { ...this.#state, running: true, done: false, succeeded: false, step: 0, lines: [], error: '' }
+    return true
+  }
+
+  /** 后台开始安装；重复点击不会并行跑第二份。 */
+  start(options = {}) {
+    if (!this.#begin()) return { ok: true, alreadyRunning: true, state: this.state() }
     void this.#runAll(options)
     return { ok: true, started: true, state: this.state() }
+  }
+
+  /** DSH 启动自检：一键安装副本旧版（版本更低或缺文件/代码不一致）才跑完整安装流程。 */
+  async upgradeIfStale(options = {}) {
+    const info = await this.inspectInstalled()
+    if (!info.installed) return { updated: false, reason: 'not installed' }
+    if (!info.stale) return { updated: false, reason: info.reason, current: true, version: info.installedVersion }
+    if (!this.#begin()) return { updated: false, reason: 'busy' }
+    const result = await this.#runAll(options)
+    if (!result.ok) return { updated: false, reason: 'failed', error: result.error }
+    return { updated: true, version: this.#version, previous: info.installedVersion || 'unknown', record: result.record }
+  }
+
+  /** 版本/代码是否落后于当前随包副本；更高版本永不回退。 */
+  async inspectInstalled() {
+    const installed = await readInstall(this.#dataDir)
+    if (installed === undefined) return { installed: false, stale: false, reason: 'not installed' }
+    let marker = ''
+    try { marker = (await readFile(join(this.botDir, '.bridge-version'), 'utf8')).trim() } catch { marker = '' }
+    const current = typeof this.#version === 'string' ? this.#version.trim() : ''
+    let installedVersion = marker
+    if (installedVersion === '' && typeof installed.version === 'string') installedVersion = installed.version.trim()
+    if (current !== '' && installedVersion !== '') {
+      const cmp = compareVersions(installedVersion, current)
+      if (cmp > 0) return { installed: true, stale: false, reason: 'installed-newer', installedVersion, version: current }
+      if (cmp < 0) return { installed: true, stale: true, reason: 'version', installedVersion, version: current }
+    } else if (current !== '' && installedVersion === '') {
+      return { installed: true, stale: true, reason: 'version-missing', installedVersion: 'unknown', version: current }
+    }
+    const same = await sourceMatchesInstalled(this.sourceDir, this.botDir)
+    if (!same) return { installed: true, stale: true, reason: 'code', installedVersion: installedVersion || 'unknown', version: current }
+    return { installed: true, stale: false, reason: 'current', installedVersion, version: current }
   }
 
   async #runAll({ appid = '', appsecret = '', autoGroupRoot = '', bridgeUrl = '', bridgeToken = '' } = {}) {
@@ -150,10 +237,12 @@ export class Installer {
       this.#installed = record
       this.#state = { ...this.#state, running: false, done: true, succeeded: true, step: STEPS.length }
       this.#say('安装完成：机器人目录 ' + this.botDir)
+      return { ok: true, record }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.#state = { ...this.#state, running: false, done: true, succeeded: false, error: message }
       this.#say('安装失败：' + message)
+      return { ok: false, error: message }
     } finally {
       this.#busy = false
     }
@@ -264,18 +353,12 @@ export class Installer {
    */
   async ensureFresh() {
     if (typeof this.#version !== 'string' || this.#version === '') return { updated: false, reason: 'no version' }
-    const installed = await readInstall(this.#dataDir)
-    if (installed === undefined) return { updated: false, reason: 'not installed' }
-    let marker = ''
-    try {
-      marker = (await readFile(join(this.botDir, '.bridge-version'), 'utf8')).trim()
-    } catch (error) {
-      marker = ''
-    }
-    if (marker === this.#version) return { updated: false, version: this.#version }
+    const info = await this.inspectInstalled()
+    if (!info.installed) return { updated: false, reason: 'not installed' }
+    if (!info.stale) return { updated: false, version: this.#version, reason: info.reason }
     try {
       await this.#copySources()
-      return { updated: true, version: this.#version, previous: marker || 'unknown' }
+      return { updated: true, version: this.#version, previous: info.installedVersion || 'unknown' }
     } catch (error) {
       return { updated: false, error: error instanceof Error ? error.message : String(error) }
     }
@@ -326,7 +409,8 @@ export class Installer {
     env.QQ_SANDBOX = env.QQ_SANDBOX ?? '0'
     const body = Object.entries(env).map(([key, value]) => key + '=' + value).join('\n') + '\n'
     await writeFile(envPath, body, 'utf8')
-    this.#say('凭据已写入 ' + envPath + (realSecret === '' ? '（AppSecret 待填）' : ''))
+    const secretMissing = !String(env.APPSECRET || '').trim()
+    this.#say('凭据已写入 ' + envPath + (secretMissing ? '（AppSecret 待填）' : ''))
   }
 
   /** 拉起守护进程并落 install.json。 */

@@ -19,6 +19,15 @@ import { ConversationStore } from './store.js'
 
 export const name = 'dsh-qq-bridge'
 
+/** Local-time ISO timestamp with numeric offset (e.g. 2026-12-21T03:00:40.123+08:00). */
+export function formatLocalTimestamp(date = new Date()) {
+  const pad = (value, length = 2) => String(value).padStart(length, '0')
+  const offset = -date.getTimezoneOffset()
+  const sign = offset >= 0 ? '+' : '-'
+  const minutes = Math.abs(offset)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}${sign}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`
+}
+
 /** Fields a profile patch may override; everything else is fixed policy. */
 export const DEFAULT_CONFIG = {
   enabled: true,
@@ -31,6 +40,7 @@ export const DEFAULT_CONFIG = {
   approvalTimeoutMs: 150000,
   // 关（默认）= 只接管 QQ 会话，其它会话的审批/提问回落 GUI；开 = 全部会话都投到主人私聊
   takeoverAllSessions: false,
+  c2cAutoSuggest: false,
   approvalDefault: 'reject',
   contextLines: 30,
   argumentPreviewChars: 600,
@@ -88,6 +98,24 @@ export function writeStopMarker(botDir) {
   } catch (error) {
     return false
   }
+}
+
+/** SDK suggest_prompt rules: 1~3 non-empty items, each truncated to 20 chars. */
+export function normalizeSuggestions(input) {
+  const raw = Array.isArray(input) ? input : (typeof input === 'string' ? [input] : [])
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (out.length >= 3) break
+    const value = item !== null && typeof item === 'object' ? item.text : item
+    const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+    if (text === '') continue
+    const clipped = Array.from(text).slice(0, 20).join('').trim()
+    if (clipped === '' || seen.has(clipped)) continue
+    seen.add(clipped)
+    out.push({ text: clipped })
+  }
+  return out
 }
 
 /** Profile config → absolute, defaulted runtime configuration. */
@@ -188,7 +216,7 @@ export function apply(ctx, rawConfig) {
 
   const log = (message) => {
     console.log(`[dsh-qq-bridge] ${message}`)
-    void appendFile(logPath, `${new Date().toISOString()} ${message}\n`, 'utf8').catch(() => {})
+    void appendFile(logPath, `${formatLocalTimestamp()} ${message}\n`, 'utf8').catch(() => {})
   }
 
   if (config.enabled === false) {
@@ -234,6 +262,7 @@ export function apply(ctx, rawConfig) {
 
   // Only processes this plugin instance started or adopted are killed on DSH dispose.
   const managedPids = new Set()
+  let startupUpgradeChecked = false
 
   const resolveBotDirSync = () => {
     const fsSync = requireFsSync()
@@ -687,7 +716,7 @@ export function apply(ctx, rawConfig) {
   }
 
   /** Model-facing preamble: where the message came from and who is speaking. */
-  const composePrompt = ({ text, convKey, senderName, isOwner, chime, quote, persona }) => {
+  const composePrompt = ({ text, convKey, senderName, isOwner, chime, quote, persona, autoSuggest }) => {
     const isGroup = convKey.startsWith('group:')
     const header = isGroup ? 'QQ 群聊' : 'QQ 单聊'
     const who = isOwner
@@ -727,6 +756,9 @@ export function apply(ctx, rawConfig) {
       ? '（这是群聊：像真人一样回 1~3 句口语。想清楚再说完，不要复述工具过程。）'
       : '（先直接回答，别铺垫；默认简短，需要细节时再用 Markdown 展开。）')
     parts.push('', '（QQ 侧支持 Markdown 渲染：标题/列表/代码块/表格都能用，表情符号可以直接用。要把本地图片或文件发给对方，先把文件写到工作目录里，然后调用 qq_send_file 工具发送（path 传绝对路径）；这样能立刻知道发成功没有。老写法 [[send_file: 绝对路径]] 仍然可用，但拿不到结果。）')
+    if (autoSuggest) {
+      parts.push('', '（私聊自动建议已开启：在写最终回答前，先调用 qq_suggest 工具提供 1~3 条用户可能继续追问的短句，每条不超过 20 字；工具返回后再写正文，正文里不要提这些建议。）')
+    }
     // 人设只在会话的第一条消息里出现一次，之后靠会话历史记住
     if (typeof persona === 'string' && persona.trim() !== '') parts.push('', '人设：', persona.trim())
     return parts.join('\n')
@@ -839,7 +871,7 @@ export function apply(ctx, rawConfig) {
 
   // 插件自己的开关（接管所有会话 / 提问通道 / 审批超时 / 按通道模型路由）存在 <dataDir>/settings.json，
   // 面板经 /settings 读写。它们不属于机器人配置：写进 bot/config.json 只会得到 unknown，不会生效。
-  const SETTINGS_KEYS = new Set(['takeoverAllSessions', 'questionChannel', 'approvalTimeoutMs'])
+  const SETTINGS_KEYS = new Set(['takeoverAllSessions', 'questionChannel', 'approvalTimeoutMs', 'c2cAutoSuggest'])
   // Per-channel model routing (group / c2c) owned by the settings panel.
   const MODEL_KEYS = new Set(['modelGroup', 'modelC2c'])
   const cleanModelSelection = (value) => {
@@ -1139,7 +1171,7 @@ export function apply(ctx, rawConfig) {
       // 人设随请求带过来；这个 Session 还没收到过就塞进提示词，之后不再重复
       const wantsPersona = typeof body?.persona === 'string' && body.persona.trim() !== '' && !personaSent.has(sessionId)
       const persona = wantsPersona ? body.persona : ''
-      const content = [{ type: 'text', text: composePrompt({ text: promptText, convKey, senderName, isOwner: body?.isOwner === true, chime: body?.chime === true, quote, persona }) }]
+      const content = [{ type: 'text', text: composePrompt({ text: promptText, convKey, senderName, isOwner: body?.isOwner === true, chime: body?.chime === true, quote, persona, autoSuggest: !convKey.startsWith('group:') && config.c2cAutoSuggest === true }) }]
       for (const image of deliveredImages) {
         content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
       }
@@ -1499,6 +1531,44 @@ export function apply(ctx, rawConfig) {
       log('bot autostart skipped: pythonPath/botDir 未配置（用设置页的「下载 / 配置机器人」装一次）')
       return
     }
+    // DSH 启动自检（只跑一次）：一键安装副本的版本或代码落后于当前随包源码时，
+    // 走完整的一键安装流程（含 requirements 升级 venv SDK），然后重启守护进程。
+    // 已是最新版（或副本版本比当前高）跳过，避免重复安装和版本回退。
+    if (installed !== undefined && !startupUpgradeChecked) {
+      startupUpgradeChecked = true
+      try {
+        installer.sourceDir = await resolveSourceDir(pluginRoot)
+        const result = await installer.upgradeIfStale({
+          bridgeUrl: `http://${config.host}:${config.port}`,
+          bridgeToken: config.token,
+        })
+        if (result.updated === true) {
+          log(`one-click copy auto-upgraded: ${result.previous} → ${result.version}; restarting supervisor`)
+          const nextInstalled = await readInstall(config.dataDir).catch(() => undefined)
+          const nextPython = typeof nextInstalled?.pythonPath === 'string' && nextInstalled.pythonPath !== '' ? nextInstalled.pythonPath : pythonPath
+          const nextBot = typeof nextInstalled?.botDir === 'string' && nextInstalled.botDir !== '' ? nextInstalled.botDir : botDir
+          await restartBot()
+          try {
+            const child = await spawnSupervisor(nextPython, nextBot, true)
+            log(`bot supervisor respawned after auto-upgrade (pid ${child.pid})`)
+          } catch (error) {
+            log(`bot supervisor respawn after auto-upgrade failed: ${error instanceof Error ? error.message : String(error)}`)
+          }
+          return
+        }
+        if (typeof result.error === 'string') {
+          log(`one-click auto-upgrade failed: ${result.error}; keeping current copy (manual one-click install remains available)`)
+        } else if (result.reason === 'installed-newer') {
+          log(`one-click copy is newer than plugin (${result.version || '?'}); skipping auto-upgrade`)
+        } else if (result.reason === 'busy') {
+          log('one-click auto-upgrade skipped: an install is already running')
+        } else {
+          log(`one-click copy is up to date (${result.version || '?'})`)
+        }
+      } catch (error) {
+        log(`one-click auto-upgrade failed: ${error instanceof Error ? error.message : String(error)}; keeping current copy (manual one-click install remains available)`)
+      }
+    }
     if (!existsSync(join(botDir, 'main.py'))) {
       log(`bot autostart skipped: 找不到 ${join(botDir, 'main.py')}`)
       return
@@ -1506,25 +1576,6 @@ export function apply(ctx, rawConfig) {
     if (!existsSync(pythonPath)) {
       log(`bot autostart skipped: 解释器不存在 ${pythonPath}`)
       return
-    }
-    // 先比版本再谈存活：机器人"活着但跑旧代码"是最坑的状态（旧 bug 全在、面板也看不出来），
-    // 这里必须排在 /health 提前 return 之前。
-    try {
-      const fresh = await installer.ensureFresh()
-      if (fresh.updated === true) {
-        log(`bot code refreshed: ${fresh.previous} → ${fresh.version}`)
-        await restartBot()
-        try {
-          const child = await spawnSupervisor(pythonPath, botDir, true)
-          log(`bot supervisor spawned after refresh (pid ${child.pid})`)
-        } catch (error) {
-          log(`bot supervisor respawn after refresh failed: ${error instanceof Error ? error.message : String(error)}`)
-        }
-        return
-      }
-      if (typeof fresh.error === 'string') log(`bot code refresh failed: ${fresh.error}`)
-    } catch (error) {
-      log(`bot code refresh failed: ${error instanceof Error ? error.message : String(error)}`)
     }
     let panelDoc
     try {
@@ -1609,6 +1660,7 @@ export function apply(ctx, rawConfig) {
   // 段落分段：一段正文说完就立刻封口成一条消息，后面的正文另起一个气泡。
   // { n: 已封段数, delta: 本段累计的流式增量 }
   const streamSegs = new Map()       // sessionId -> { n, delta }
+  const pendingSuggest = new Map()   // sessionId -> [{ text }] from qq_suggest
 
   const startStream = (sessionId, convKey) => {
     if (config.streamEnabled !== true) return
@@ -1640,12 +1692,14 @@ export function apply(ctx, rawConfig) {
     if (chunk?.type !== 'text-delta' || typeof chunk.text !== 'string' || chunk.text === '') return
     const seg = streamSegs.get(sessionId)
     if (seg !== undefined) seg.delta += chunk.text
+    const append = normalizeSuggestions(pendingSuggest.get(sessionId)).length > 0
     bridge.push({
       type: 'stream',
       convKey,
       turnId: turns.get(sessionId)?.turnId ?? '',
       text: chunk.text,
       final: false,
+      ...(append ? { append: true } : {}),
     })
   })
 
@@ -1677,7 +1731,8 @@ export function apply(ctx, rawConfig) {
     const convKey = store.convOf(sessionId)
     if (convKey === undefined) return
     if (event.type === 'turn/start') {
-      turns.set(sessionId, { texts: [], tools: [], turnId: `${Date.now().toString(36)}-${sessionId.slice(-6)}` })
+      turns.set(sessionId, { texts: [], tools: [], turnId: `${Date.now().toString(36)}-${sessionId.slice(-6)}`, suggestInStream: false })
+      pendingSuggest.delete(sessionId)
       streamSegs.set(sessionId, { n: 0, delta: '' })
       startStream(sessionId, convKey)
       return
@@ -1692,16 +1747,38 @@ export function apply(ctx, rawConfig) {
       // 不等 turn/end（回合里可能还有很长的工具执行，用户会以为卡住）。
       const seg = streamSegs.get(sessionId) ?? { n: 0, delta: '' }
       const index = seg.n
+      const hadDelta = String(seg.delta).trim() !== ''
       seg.n = index + 1
       seg.delta = ''
       streamSegs.set(sessionId, seg)
-      bridge.push({
+      const pending = normalizeSuggestions(pendingSuggest.get(sessionId))
+      log(`assistant message session=${sessionId} index=${index} len=${text.length} hadDelta=${hadDelta} pending=${pending.length} tail=${text.slice(-24).replace(/\n/g, ' ')}`)
+      // 没有任何流式增量的分段（典型：工具调用之后的最终回答）直接发 final 会因为没有
+      // stream_msg_id 被原版流式忽略，而 durable 回复又被前面分段抑制 → 丢字。
+      // 插件先补一个非 final 流式事件让 bot 创建流，再发 final（正文不会重复）。
+      if (!hadDelta && (pending.length > 0 || index > 0)) {
+        bridge.push({
+          type: 'stream',
+          convKey,
+          turnId: state.turnId ?? '',
+          text,
+          final: false,
+          ...(pending.length > 0 ? { append: true } : {}),
+        })
+      }
+      const streamEvent = {
         type: 'stream',
         convKey,
         turnId: `${state.turnId ?? ''}#${index}`,
         text,
         final: true,
-      })
+        ...(pending.length > 0 ? { append: true } : {}),
+      }
+      if (pending.length > 0 && state.suggestInStream !== true) {
+        streamEvent.suggest = pending
+        state.suggestInStream = true
+      }
+      bridge.push(streamEvent)
       return
     }
     if (event.type === 'tool/call') {
@@ -1717,33 +1794,40 @@ export function apply(ctx, rawConfig) {
     if (event.type === 'turn/end') {
       const state = turns.get(sessionId) ?? { texts: [], tools: [] }
       const seg = streamSegs.get(sessionId)
+      const pending = normalizeSuggestions(pendingSuggest.get(sessionId))
+      log(`turn end session=${sessionId} texts=${(state.texts || []).length} total=${(state.texts || []).join('\n\n').length} pending=${pending.length}`)
+      pendingSuggest.delete(sessionId)
       turns.delete(sessionId)
       streamSegs.delete(sessionId)
       stopStream(sessionId)
       // 兜底：还有没封口的增量（assistant/message 缺失的异常路径）就在收尾时封掉。
       // 已经按段封过的内容不再整体重发，否则同一段话会重复出现。
       if (seg !== undefined && String(seg.delta).trim() !== '') {
-        bridge.push({
+        const tailEvent = {
           type: 'stream',
           convKey,
           turnId: `${state.turnId ?? ''}#${seg.n}`,
           text: seg.delta,
           final: true,
-        })
+        }
+        if (pending.length > 0 && state.suggestInStream !== true) tailEvent.suggest = pending
+        bridge.push(tailEvent)
       }
       // data.reason is an object on this host generation; never ship "[object Object]"
       const rawReason = data.reason
       const reason = typeof rawReason === 'string'
         ? rawReason
         : (rawReason && typeof rawReason === 'object' ? String(rawReason.kind ?? rawReason.type ?? '') : '')
-      bridge.push({
+      const replyEvent = {
         type: 'reply',
         convKey,
         turnId: state.turnId ?? '',
         text: state.texts.join('\n\n').trim(),
         tools: state.tools,
         reason,
-      })
+      }
+      if (pending.length > 0) replyEvent.suggest = pending
+      bridge.push(replyEvent)
     }
   })
 
@@ -2040,6 +2124,35 @@ export function apply(ctx, rawConfig) {
             status: result.status,
             trace_id: result.trace_id,
           }
+        },
+      },
+      {
+        name: "qq_suggest",
+        description:
+          "为当前私聊回复设置自动建议文本（1~3 条，每条不超过 20 个汉字）。仅在「私聊自动建议」开关打开时生效；请在写最终回答前调用，工具返回后再写正文。",
+        parameters: {
+          type: "object", additionalProperties: false, required: ["suggestions"],
+          properties: {
+            suggestions: {
+              type: "array", minItems: 1, maxItems: 3,
+              items: { type: "string" },
+              description: "用户可能想继续追问的短句，1~3 条，每条不超过 20 字",
+            },
+          },
+        },
+        async execute(args, exec) {
+          const sessionId = String(exec?.agent?.session?.id ?? exec?.agent?.id ?? "")
+          if (sessionId === "") return { ok: false, error: "拿不到当前会话" }
+          const convKey = store.convOf(sessionId)
+          if (convKey === undefined || !convKey.startsWith("c2c:")) {
+            return { ok: false, error: "私聊自动建议只适用于私聊会话" }
+          }
+          if (config.c2cAutoSuggest !== true) return { ok: false, error: "私聊自动建议已关闭" }
+          const suggestions = normalizeSuggestions(args?.suggestions ?? args?.texts)
+          if (suggestions.length === 0) return { ok: false, error: "至少提供一条非空建议（最多 3 条，每条不超过 20 字）" }
+          pendingSuggest.set(sessionId, suggestions)
+          log(`qq_suggest session=${sessionId} conv=${convKey} count=${suggestions.length}`)
+          return { ok: true, count: suggestions.length, suggestions }
         },
       },
     ]

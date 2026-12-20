@@ -45,9 +45,9 @@ QQ ⇄ DSH 桥接。DSH 插件（`plugin/`）把 QQ 消息投给 DSH 会话，�
 ### 3.1 本机运行形态（2026-12-20 起：标准一键安装）
 
 - 本机已切换为一键安装：`~/.dsh/profiles/desktop/.dsh/qq-bridge/install.json` 存在，`botDir=...\qq-bridge\bot`，`pythonPath=...\qq-bridge\venv\Scripts\python.exe`。profile 的 `qq-bridge` **不再**配置 `botDir` / `pythonPath`。
-- 更新机器人代码：点设置页「一键配置」重装。安装器把 `repo/bot` 复制到 `dataDir/bot`，写 `.bridge-version`，再用 venv 解释器执行 `main.py --start`。
+- 更新机器人代码：DSH 启动时 `ensureBot` 心跳会自动检查安装副本（版本更低，或同版本但代码与随包源码逐文件不一致），旧版自动跑完整一键安装（含 requirements 升级 venv SDK）并重启守护进程；最新版跳过、更高版本不回退。失败时再点设置页「一键配置」或 `/install` 手动兜底。
 - DSH 生命周期：插件启动约 1.5s 接管 bot 进程；DSH 启动首次接管用 `--start`（强制 `desired_running=true`、清 `stop.flag`）。DSH 关闭/插件卸载写 `desired_running=false` + `state/stop.flag`，supervisor 自己 kill child 并退出；插件只清理自己启动/接管的 pid。
-- `/health` 的 `code_version` 取安装副本的 `.bridge-version`；要换版本就重装，不要只重启 child。
+- `/health` 的 `code_version` 取安装副本的 `.bridge-version`；DSH 启动自动升级会同时刷新副本和 venv 依赖，不要只重启 child。
 - 不要改 profile 的 `botDir/pythonPath` 来“绕开”一键安装；要改先问用户。
 
 ### 3.2 工作方式约定（用户 2026-12 明确要求）

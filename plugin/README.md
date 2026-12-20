@@ -55,6 +55,8 @@ DeepSeek Harness Host 插件：把 QQ 会话映射成 DSH Session。
 
 设置页「模型路由」可按群聊 / 私聊分别指定模型（`settings.json` 的 `modelGroup` / `modelC2c`，下拉来自宿主 `modelController.catalog()`，目录不可用退回手填）。改完对应通道的会话在下一条消息重新 `selectModel`。
 
+设置页「私聊」分区的 **私聊自动建议** 开关持久化为 `settings.json` 的 `c2cAutoSuggest`（默认 `false`）：打开后私聊提示词会要求 Agent 在最终回答前调用 `qq_suggest` 工具提供 1~3 条、每条 ≤20 字的建议；插件把 `suggest` 随 `stream` / `reply` 事件交给 bot，bot 用 SDK 的 `suggest_prompt` 显示在回复下方：有建议的流式回合全程 `input_mode=append`（逐帧递增 `msg_seq`，末帧正文后等 0.5 秒再发空正文 `state=20 append` + `suggest_prompt`）；无建议回合保持原版 `replace` / `state=10`。关闭时无提示词、工具拒绝写入、事件不带 `suggest`。
+
 ## 一键装机器人环境
 
 设置页「机器人环境」里的 **下载 / 配置机器人** 会在 `<DSH_HOME>/qq-bridge/` 下把机器人装好：
@@ -64,6 +66,8 @@ AppID / AppSecret / 分组根目录 → 用 venv 解释器拉起 `main.py --star
 装完落 `install.json`，之后自动启动优先用里面的 venv 解释器；重复点会复用已有 venv。
 
 DSH 生命周期由插件接管：DSH 启动时自动拉起 supervisor，DSH 关闭/卸载插件时写 `state/stop.flag` 并结束 supervisor 与 child。
+
+DSH 启动时插件还会自动检查一键安装副本：版本低于当前插件，或同版本但代码与随包源码不一致时，自动跑完整一键安装流程（含按 requirements 升级 venv SDK）并重启守护进程；最新版跳过，副本版本更高时不回退。失败只记日志，仍可用「下载 / 配置机器人」或 `/install` 手动兜底。
 
 ## HTTP 路由（全部要求 `x-bridge-token`，且只接受回环来源）
 

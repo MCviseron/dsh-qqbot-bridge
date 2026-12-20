@@ -131,6 +131,7 @@ dsh-bot/
 | 表情 | 文本 emoji 直接可用；图片表情包（富媒体）暂未接 |
 | 群全量消息 | `GROUP_FULL_MODE=1` 时能看到每条群消息，但**不逐条回**：非 @ 消息只进滚动上下文（不耗 token）；攒够 `GROUP_CHIME_MIN` 条且过了 `GROUP_CHIME_COOLDOWN` 才自己插话一次，模型可回 `[NO_REPLY]` 保持沉默 |
 | 连续消息 | debounce：安静 `DEBOUNCE_MS`(1.8s) 或最长 `DEBOUNCE_MAX_MS`(6s) 后合并成一条 prompt |
+| 私聊自动建议 | 设置页打开「私聊自动建议」后，Agent 用 `qq_suggest` 提供 1~3 条 ≤20 字建议，随私聊回复的 `suggest_prompt` 显示在消息下方；有建议的流式回合按官方 append 协议并在空 `state=20` 收尾（末帧正文后等平台刷新），无建议回合保持原版流式；关闭则完全不变（SDK ≥0.5.0） |
 | Markdown | 回复含标题/列表/代码块/表格/粗体 → `msg_type=2 + markdown.content`；失败自动降级纯文本 |
 | 发送日志 | 每条成功发送记一行 `sent markdown|text (n chars, passive|proactive) to …`；失败记 WARNING 并自动降级重试 |
 
@@ -212,7 +213,7 @@ DSH 多模态输入。验证方式：发一张 64×64 纯红 PNG 问「什么颜
 
     DSH 左侧导航栏 →「QQ 机器人」
 
-设置页已经并入 DSH 左侧导航栏；机器人没启动时那里会提示“设置服务没有运行”。首次使用直接在「机器人环境」点一次「一键配置」，会建 venv、装依赖并拉起 bot，不用手工准备 Python。
+设置页已经并入 DSH 左侧导航栏；机器人没启动时那里会提示“设置服务没有运行”。首次使用直接在「机器人环境」点一次「一键配置」，会建 venv、装依赖并拉起 bot，不用手工准备 Python；后续 DSH 启动会自动检查并升级旧的一键安装副本（含依赖 SDK）并重启守护进程，失败时再点「一键配置」手动兜底。
 
 DSH 生命周期绑定：插件加载后约 1.5s 接管 bot 进程——DSH 启动会用 `--start` 拉起 supervisor（强制 `desired_running=true`），DSH 关闭/卸载插件时写 `state/stop.flag` 并结束 supervisor 与 child。因此正常关闭 DSH 不会再留下一个跑着或停着的孤儿 supervisor。
 
