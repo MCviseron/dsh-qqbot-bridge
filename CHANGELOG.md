@@ -13,6 +13,13 @@
 
 ---
 
+## [0.8.1] - 2026-12-28
+
+### 文档
+
+- `AGENT.md` 不再写死 DSH / 插件基线版本：基线改为指向 `CHANGELOG.md` 最新版本段，实际环境与上游版本以当次兼容性周检结果为准。
+- DSH 兼容性周检：本机 DSH `0.3.0-rc.4`、npm 最新 `0.4.0-rc.1`；对 `0.4.0-rc.1` 的 `session/event`、`approval/request`、`agent/assistant-stream`、`sessionController`、client modules/slots、`workspaceRegistry`/`webServer` 关键契约做只读核对，未发现破坏性差异，无需功能改动。
+
 ## [0.8.0] - 2026-12-21
 
 ### 新增
