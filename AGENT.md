@@ -72,7 +72,7 @@ Python 解释器：优先一键安装的 `C:\Users\25639\.dsh\profiles\desktop\.
 
 > 沙箱受限时 `node --test` 会因派生带管道的子进程报 `spawn EPERM`；这些测试文件本身是脚本，直接 `node test/xxx.mjs` 逐个跑即可（结果一样）。
 
-当前基线：DSH **0.3.0-rc.1**（`app.asar` 内 `dsh/package.json` 确认），插件 **0.7.2**。
+当前基线：本机 DSH **0.3.0-rc.4**（`app.asar` 内 `dsh/package.json` 确认）；上游 npm 最新 **0.4.0-rc.1**（关键契约只读核对无破坏）；插件 **0.8.0**。
 
 **出红不许放宽断言**：先判断是产品回归还是桩腐化；是回归就改产品并**补**断言。
 
